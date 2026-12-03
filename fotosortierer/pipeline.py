@@ -517,11 +517,11 @@ class Session:
         units_by_phase: dict[str, set] = {}
         for m in done:
             units_by_phase.setdefault(m["phase"], set()).add(m["unit"])
-        dest = Counter()
+        dest_units: dict[str, set] = {}
         for m in done:
             if m["phase"] == "sort":
-                top = m["dst"].split("/")[0]
-                dest[top] += 1
+                dest_units.setdefault(m["dst"].split("/")[0], set()).add(m["unit"])
+        dest = {k: len(v) for k, v in dest_units.items()}  # Einheiten je Zielordner
         return {
             "run_id": rid,
             "files_moved": len(done),

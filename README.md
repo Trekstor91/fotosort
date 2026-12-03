@@ -45,6 +45,21 @@ python -m fotosortierer rueckgaengig "PFAD" [--lauf N]
 Optionen: `--ohne-sortieren`, `--ohne-qualitaet`, `--keine-unterordner`, `--ohne-datum-ordner`,
 `--empfindlichkeit streng|normal|locker`, `--ohne-exiftool`.
 
+## Oberfläche
+
+Gestaltet nach dem Skill `windows-design` (installiert unter `.claude/skills/windows-design/`, Herkunft und
+Lizenz in `SOURCE.md`). Gewählt wurde PySide6 mit übertragenen Fluent-Regeln, damit Windows und macOS eine
+Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/ui-brief.md`.
+
+- Navigationsleiste links (Ordner · Vorschau · Qualitätsprüfung · Ähnliche Bilder · Bericht, unten Einstellungen),
+  Schritte werden freigeschaltet, sobald sie erreichbar sind.
+- Einstellungskarten mit Ein/Aus-Schaltern, InfoBars für Hinweise, Ledger-Zeilen für Zahlen,
+  Bildraster mit Prüfleiste für Qualitätsprüfung und ähnliche Bilder.
+- Segoe UI Variable und Segoe Fluent Icons unter Windows; auf dem Mac Systemschrift und eigene Strichsymbole.
+- Hell/dunkel folgt dem System, Akzentfarbe vom System, im Windows-Kontrastmodus Systemfarben.
+  Erzwingen zum Testen: Umgebungsvariable `FOTOSORTIERER_THEME=dark` bzw. `light`.
+- Mica-Hintergrund unter Windows 11 über die DWM-Schnittstelle (**ungetestet**, Rückfall auf einfarbige Fläche).
+
 ## Installer bauen
 
 | | Windows | macOS |
@@ -96,3 +111,5 @@ pytest -q
   `.icloud`-Platzhalter erkannt; auf echten Rechnern noch nicht getestet.
 - **ExifTool auf macOS** braucht Perl; ob künftige macOS-Versionen Perl weiter mitliefern, ist offen.
 - Bildschirmauflösungen für die Screenshot-Erkennung sind eine Auswahl gängiger Werte.
+- Oberfläche nur unter Linux (ohne Segoe-Schriften, ohne Mica) getestet. Die Zeichen-Codes der Fluent-Symbole und
+  die Farbwerte der Theme-Tokens sind aus der Microsoft-Dokumentation übernommen, aber auf Windows nicht verglichen.

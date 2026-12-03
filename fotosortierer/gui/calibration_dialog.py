@@ -13,6 +13,7 @@ from ..calibration import LABEL_TEXT, Profiles, fit, select_samples
 from ..config import Thresholds
 from ..scanner import Unit
 from .common import ThumbLoader
+from .widgets import accent_button, label
 
 BUTTONS = [("good", "Gut", "1"), ("dark", "Zu dunkel", "2"), ("bright", "Zu hell", "3"), ("blur", "Unscharf", "4")]
 
@@ -33,6 +34,7 @@ class CalibrationDialog(QDialog):
 
         self.stack = QStackedWidget()
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
         lay.addWidget(self.stack)
         self._build_intro()
         self._build_label()
@@ -47,8 +49,8 @@ class CalibrationDialog(QDialog):
     def _build_intro(self):
         w = QWidget()
         v = QVBoxLayout(w)
+        v.addWidget(label("Kalibrierung", "subtitle"))
         t = QLabel(
-            "<h2>Kalibrierung</h2>"
             "<p>Die App wählt etwa 40 Fotos aus – vor allem aus den Grenzbereichen (dunkelste, hellste, "
             "unschärfste) und einige aus dem Mittelfeld. Du ordnest jedes Foto per Taste ein:</p>"
             "<p><b>1</b> gut &nbsp; <b>2</b> zu dunkel &nbsp; <b>3</b> zu hell &nbsp; <b>4</b> unscharf "
@@ -74,8 +76,7 @@ class CalibrationDialog(QDialog):
         grp.addButton(self.mode_add)
         v.addWidget(self.mode_new)
         v.addWidget(self.mode_add)
-        self.intro_info = QLabel()
-        self.intro_info.setWordWrap(True)
+        self.intro_info = label("", "body", secondary=True, wrap=True)
         v.addWidget(self.intro_info)
         v.addStretch(1)
         row = QHBoxLayout()
@@ -83,8 +84,7 @@ class CalibrationDialog(QDialog):
         b = QPushButton("Schließen")
         b.clicked.connect(self.accept)
         row.addWidget(b)
-        self.start_btn = QPushButton("Einordnen starten")
-        self.start_btn.setDefault(True)
+        self.start_btn = accent_button("Einordnen starten")
         self.start_btn.clicked.connect(self._start)
         row.addWidget(self.start_btn)
         v.addLayout(row)
@@ -134,28 +134,26 @@ class CalibrationDialog(QDialog):
     def _build_label(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        self.pos_lbl = QLabel()
-        self.pos_lbl.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.pos_lbl = label("", "body_strong")
         v.addWidget(self.pos_lbl)
         self.img = QLabel("Lade …")
         self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.img.setMinimumSize(640, 480)
-        self.img.setStyleSheet("background: #202020; color: #ccc;")
+        self.img.setObjectName("ImageWell")
         v.addWidget(self.img, 1)
-        self.val_lbl = QLabel()
-        self.val_lbl.setStyleSheet("color: #666;")
+        self.val_lbl = label("", "caption", secondary=True)
         v.addWidget(self.val_lbl)
         row = QHBoxLayout()
         back = QPushButton("← Zurück (Rücktaste)")
         back.clicked.connect(self._back)
         row.addWidget(back)
         row.addStretch(1)
-        for label, text, key in BUTTONS:
+        for lab, text, key in BUTTONS:
             b = QPushButton(f"{text}  [{key}]")
-            b.setMinimumHeight(40)
-            b.clicked.connect(lambda _=False, lb=label: self._set(lb))
+            b.setMinimumHeight(36)
+            b.clicked.connect(lambda _=False, lb=lab: self._set(lb))
             row.addWidget(b)
-            QShortcut(QKeySequence(key), w, activated=lambda lb=label: self._set(lb))
+            QShortcut(QKeySequence(key), w, activated=lambda lb=lab: self._set(lb))
         QShortcut(QKeySequence(Qt.Key.Key_Backspace), w, activated=self._back)
         v.addLayout(row)
         self.stack.addWidget(w)
@@ -218,8 +216,7 @@ class CalibrationDialog(QDialog):
         b = QPushButton("Weitere Kamera kalibrieren")
         b.clicked.connect(self._save_and_back)
         row.addWidget(b)
-        b = QPushButton("Speichern und schließen")
-        b.setDefault(True)
+        b = accent_button("Speichern und schließen")
         b.clicked.connect(self._save_and_close)
         row.addWidget(b)
         v.addLayout(row)
@@ -237,8 +234,8 @@ class CalibrationDialog(QDialog):
         rows = "".join(f"<tr><td>{names[k]}</td><td align='right'>{d[k]:g}</td>"
                        f"<td align='right'><b>{t[k]:g}</b></td></tr>" for k in names)
         self.res_lbl.setText(
-            f"<h2>Ergebnis für {self.camera}</h2>"
-            f"<p style='font-size:15px'>Mit diesen Werten wären <b>{hits} von {len(self.all_samples)}</b> "
+            f"<p style='font-size:20px; font-weight:600'>Ergebnis für {self.camera}</p>"
+            f"<p>Mit diesen Werten wären <b>{hits} von {len(self.all_samples)}</b> "
             f"Fotos so eingeordnet wie von dir.</p>"
             f"<table cellpadding='4'><tr><th align='left'>Grenzwert</th><th>Standard</th><th>Gelernt</th></tr>"
             f"{rows}</table>"
