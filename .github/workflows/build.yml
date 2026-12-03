@@ -1,9 +1,13 @@
 name: Build
 
 on:
+  pull_request:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -26,29 +30,49 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      - run: python packaging/fetch_exiftool.py
+      - name: ExifTool laden (optional)
+        run: python packaging/fetch_exiftool.py
         continue-on-error: true
       - run: pyinstaller packaging/FotoSortierer.spec --noconfirm
-      - run: choco install innosetup -y --no-progress
-      - run: iscc packaging\windows\FotoSortierer.iss
+      - name: Programm-Selbsttest (Trockenlauf auf leerem Ordner)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\leer" | Out-Null
+          $p = Start-Process -FilePath "dist\FotoSortierer\FotoSortierer.exe" -ArgumentList "analyse","$env:RUNNER_TEMP\leer" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen: $($p.ExitCode)" }
+      - name: Inno Setup installieren
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+      - name: Installer bauen
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\FotoSortierer.iss'
       - uses: actions/upload-artifact@v4
         with:
           name: FotoSortierer-Windows
           path: dist/FotoSortierer-Setup.exe
+          if-no-files-found: error
 
   macos:
     needs: test
-    runs-on: macos-latest   # Apple Silicon; für Intel-Macs einen Intel-Runner ergänzen
+    runs-on: macos-latest   # Apple Silicon
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      - run: python packaging/fetch_exiftool.py
+      - name: ExifTool laden (optional)
+        run: python packaging/fetch_exiftool.py
         continue-on-error: true
       - run: pyinstaller packaging/FotoSortierer.spec --noconfirm
-      - run: |
+      - name: Programm-Selbsttest (Trockenlauf auf leerem Ordner)
+        run: |
+          mkdir -p "$RUNNER_TEMP/leer"
+          dist/FotoSortierer.app/Contents/MacOS/FotoSortierer analyse "$RUNNER_TEMP/leer"
+      - name: DMG bauen
+        run: |
           STAGE=$(mktemp -d)
           cp -R dist/FotoSortierer.app "$STAGE/"
           ln -s /Applications "$STAGE/Programme"
@@ -57,3 +81,24 @@ jobs:
         with:
           name: FotoSortierer-macOS
           path: dist/FotoSortierer.dmg
+          if-no-files-found: error
+
+  release-assets:
+    if: github.event_name == 'release'
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefakte
+      - name: Installer an das Release hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$TAG" \
+            artefakte/FotoSortierer-Windows/FotoSortierer-Setup.exe \
+            artefakte/FotoSortierer-macOS/FotoSortierer.dmg \
+            --repo "$GITHUB_REPOSITORY" --clobber
