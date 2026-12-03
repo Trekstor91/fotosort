@@ -112,34 +112,78 @@ def date_from_filename(name: str) -> Optional[datetime]:
 
 # ------------------------------------------------------------------------ ExifTool
 
-def _app_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-    return Path(__file__).resolve().parent.parent
+def _bundle_dirs() -> list[Path]:
+    """Orte, an denen ein mitgeliefertes ExifTool liegen kann.
+
+    PyInstaller legt Daten je nach System verschieden ab: Windows/Linux unter ``_internal`` (= ``_MEIPASS``),
+    in einer macOS-.app teils unter ``Contents/Frameworks`` (= ``_MEIPASS``), teils unter ``Contents/Resources``.
+    """
+    if not getattr(sys, "frozen", False):
+        return [Path(__file__).resolve().parent.parent / "packaging"]
+    exe_dir = Path(sys.executable).resolve().parent
+    dirs = [Path(getattr(sys, "_MEIPASS", exe_dir)), exe_dir, exe_dir / "_internal",
+            exe_dir.parent / "Resources", exe_dir.parent / "Frameworks"]
+    out: list[Path] = []
+    for d in dirs:
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def exiftool_candidates() -> list[list[str]]:
+    candidates: list[list[str]] = []
+    env = os.environ.get("FOTOSORTIERER_EXIFTOOL")
+    if env:
+        candidates.append([env])
+    for d in _bundle_dirs():
+        base = d / "exiftool"
+        if sys.platform == "win32":
+            candidates += [[str(base / "exiftool.exe")], [str(base / "exiftool(-k).exe")]]
+        else:
+            perl = shutil.which("perl") or "/usr/bin/perl"
+            candidates.append([perl, str(base / "exiftool")])
+    which = shutil.which("exiftool")
+    if which:
+        candidates.append([which])
+    return candidates
+
+
+def _usable(cmd: list[str]) -> bool:
+    exe = Path(cmd[-1])
+    if not exe.is_file():
+        return False
+    if len(cmd) > 1:          # [perl, skript]
+        return Path(cmd[0]).exists()
+    return sys.platform == "win32" or os.access(exe, os.X_OK)
 
 
 def find_exiftool() -> Optional[list[str]]:
     """Gibt den Aufruf für ExifTool als Liste zurück (z. B. [perl, exiftool]) oder None."""
-    env = os.environ.get("FOTOSORTIERER_EXIFTOOL")
-    candidates: list[list[str]] = []
-    if env:
-        candidates.append([env])
-    base = _app_base_dir() / "exiftool"
-    if sys.platform == "win32":
-        candidates += [[str(base / "exiftool.exe")], [str(base / "exiftool(-k).exe")]]
-    else:
-        script = base / "exiftool"
-        if script.exists():
-            perl = shutil.which("perl") or "/usr/bin/perl"
-            candidates.append([perl, str(script)])
-    which = shutil.which("exiftool")
-    if which:
-        candidates.append([which])
-    for cmd in candidates:
-        exe = Path(cmd[-1])
-        if exe.exists() and (len(cmd) > 1 or os.access(exe, os.X_OK) or sys.platform == "win32"):
+    for cmd in exiftool_candidates():
+        if _usable(cmd):
             return cmd
     return None
+
+
+def diagnose() -> str:
+    """Bericht für Fehlersuche: wo gesucht wurde und ob ExifTool startet."""
+    lines = [f"frozen={getattr(sys, 'frozen', False)}", f"executable={sys.executable}",
+             f"_MEIPASS={getattr(sys, '_MEIPASS', '-')}"]
+    for cmd in exiftool_candidates():
+        lines.append(f"Kandidat {' '.join(cmd)} -> {'ok' if _usable(cmd) else 'fehlt'}")
+    cmd = find_exiftool()
+    if cmd:
+        try:
+            kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+            out = subprocess.run(cmd + ["-ver"], capture_output=True, timeout=60, **kwargs)
+            lines.append(f"ExifTool {out.stdout.decode(errors='replace').strip()} (Exit {out.returncode})")
+            if out.returncode != 0:
+                lines.append(out.stderr.decode(errors="replace").strip()[:500])
+        except (OSError, subprocess.TimeoutExpired) as e:
+            lines.append(f"ExifTool startet nicht: {e}")
+    else:
+        lines.append("ExifTool: nicht gefunden")
+    return "\n".join(lines)
 
 
 _EXIFTOOL_TAGS = [

@@ -40,6 +40,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\leer" | Out-Null
           $p = Start-Process -FilePath "dist\FotoSortierer\FotoSortierer.exe" -ArgumentList "analyse","$env:RUNNER_TEMP\leer" -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen: $($p.ExitCode)" }
+          $d = Start-Process -FilePath "dist\FotoSortierer\FotoSortierer.exe" -ArgumentList "diagnose","--ausgabe","$env:RUNNER_TEMP\diagnose.txt" -Wait -PassThru -NoNewWindow
+          Get-Content "$env:RUNNER_TEMP\diagnose.txt"
+          if ((Test-Path packaging\exiftool) -and $d.ExitCode -ne 0) { throw "ExifTool im Paket nicht gefunden" }
       - name: Inno Setup installieren
         shell: pwsh
         run: |
@@ -71,6 +74,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/leer"
           dist/FotoSortierer.app/Contents/MacOS/FotoSortierer analyse "$RUNNER_TEMP/leer"
+          find dist/FotoSortierer.app -maxdepth 4 -iname "exiftool*" -exec ls -ld {} \;
+          if [ -d packaging/exiftool ]; then
+            dist/FotoSortierer.app/Contents/MacOS/FotoSortierer diagnose
+          else
+            dist/FotoSortierer.app/Contents/MacOS/FotoSortierer diagnose || true
+          fi
       - name: DMG bauen
         run: |
           STAGE=$(mktemp -d)

@@ -88,12 +88,22 @@ def main(argv=None) -> int:
     p.add_argument("--ja", action="store_true", help="ohne Rückfrage ausführen")
     p = sub.add_parser("aehnliche", help="Gruppen ähnlicher Fotos auflisten (Auswahl in der Oberfläche)")
     common(p)
+    p = sub.add_parser("diagnose", help="Prüft, ob ExifTool gefunden wird und startet")
+    p.add_argument("--ausgabe", type=Path, help="Bericht zusätzlich in diese Datei schreiben")
     p = sub.add_parser("laeufe", help="Protokollierte Läufe anzeigen")
     p.add_argument("ordner", type=Path)
     p = sub.add_parser("rueckgaengig", help="Lauf zurückspielen")
     p.add_argument("ordner", type=Path)
     p.add_argument("--lauf", type=int, help="Lauf-Nr. (Standard: letzter)")
     args = ap.parse_args(argv)
+
+    if args.cmd == "diagnose":
+        from .metadata import diagnose
+        text = f"{APP_NAME} {APP_VERSION}\n" + diagnose()
+        print(text)
+        if args.ausgabe:
+            args.ausgabe.write_text(text + "\n", encoding="utf-8")
+        return 0 if "ExifTool: nicht gefunden" not in text and "startet nicht" not in text else 3
 
     root = args.ordner.expanduser()
     if not root.is_dir():
