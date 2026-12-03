@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fotosortierer"
+version = "1.0.0"
+description = "Fotos, Videos und Screenshots lokal sortieren, auf Qualität prüfen und ähnliche Bilder ausdünnen"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.6",
+    "opencv-python-headless>=4.8",
+    "numpy>=1.26",
+    "Pillow>=10.1",
+    "pillow-heif>=0.16",
+    "ImageHash>=4.3",
+]
+
+[project.optional-dependencies]
+raw = ["rawpy>=0.19"]
+dev = ["pytest>=8", "pyinstaller>=6.3"]
+
+[project.scripts]
+fotosortierer = "fotosortierer.cli:main"
+
+[project.gui-scripts]
+fotosortierer-gui = "fotosortierer.gui.app:run_gui"
+
+[tool.setuptools.packages.find]
+include = ["fotosortierer*"]

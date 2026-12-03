@@ -1,1 +1,115 @@
-# fotosort
+# FotoSortierer
+
+Desktop-App für Windows und macOS, die einen gewählten Ordner in vier Phasen aufräumt – lokal, ohne Cloud,
+Konto oder Internetverbindung. Umsetzung des Konzepts „FotoSortierer für Windows & macOS“ (Stand 2. Dezember 2026).
+
+1. **Klassifizieren** – Foto, Video, Screenshot oder Unbekannt (Unbekanntes bleibt liegen)
+2. **Nach Monat ablegen** – `Fotos/2025/07 Juli`, `Videos/2025/07 Juli`, `Screenshots/`
+3. **Qualität prüfen** – zu dunkel, zu hell, unscharf → `_Aussortiert` (mit Prüfansicht und „Zurückholen“)
+4. **Ähnliche Bilder** – Gruppen vorlegen, du wählst, was bleibt; der Rest → `_Aussortiert`
+
+Grundprinzipien: **Nichts wird gelöscht** (auch nicht in den Papierkorb), **erst Vorschau, dann Ausführung**,
+**alles rückgängig machbar** (Protokoll in SQLite), **der Mensch entscheidet bei Ähnlichkeit**.
+
+## Ordnerstruktur nach dem Lauf
+
+```
+Meine Fotos/
+├── Fotos/2025/06 Juni/ …
+├── Videos/2025/07 Juli/ …
+├── Screenshots/              (alle in einem Ordner)
+├── Ohne Datum/               (nur wenn die Option aktiv ist)
+├── _Aussortiert/             (dunkel, hell, unscharf, ähnlich, Duplikate – alles hier, ohne Unterordner)
+└── .fotosortierer/           (Protokoll journal.db, Cache cache.db, Kalibrierprofile profiles.json)
+```
+
+## Starten (aus dem Quellcode)
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate              # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m fotosortierer           # Oberfläche
+```
+
+Kommandozeile (Schritt 1 des Umsetzungsplans, „Kern ohne Oberfläche“):
+
+```bash
+python -m fotosortierer analyse   "PFAD" [--csv liste.csv]   # Trockenlauf, verschiebt nichts
+python -m fotosortierer sortieren "PFAD"                     # Phase 1–3 nach Rückfrage
+python -m fotosortierer aehnliche "PFAD"                     # Gruppen ähnlicher Fotos auflisten
+python -m fotosortierer laeufe    "PFAD"
+python -m fotosortierer rueckgaengig "PFAD" [--lauf N]
+```
+
+Optionen: `--ohne-sortieren`, `--ohne-qualitaet`, `--keine-unterordner`, `--ohne-datum-ordner`,
+`--empfindlichkeit streng|normal|locker`, `--ohne-exiftool`.
+
+## Oberfläche
+
+Gestaltet nach dem Skill `windows-design` (installiert unter `.claude/skills/windows-design/`, Herkunft und
+Lizenz in `SOURCE.md`). Gewählt wurde PySide6 mit übertragenen Fluent-Regeln, damit Windows und macOS eine
+Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/ui-brief.md`.
+
+- Navigationsleiste links (Ordner · Vorschau · Qualitätsprüfung · Ähnliche Bilder · Bericht, unten Einstellungen),
+  Schritte werden freigeschaltet, sobald sie erreichbar sind.
+- Einstellungskarten mit Ein/Aus-Schaltern, InfoBars für Hinweise, Ledger-Zeilen für Zahlen,
+  Bildraster mit Prüfleiste für Qualitätsprüfung und ähnliche Bilder.
+- Segoe UI Variable und Segoe Fluent Icons unter Windows; auf dem Mac Systemschrift und eigene Strichsymbole.
+- Hell/dunkel folgt dem System, Akzentfarbe vom System, im Windows-Kontrastmodus Systemfarben.
+  Erzwingen zum Testen: Umgebungsvariable `FOTOSORTIERER_THEME=dark` bzw. `light`.
+- Mica-Hintergrund unter Windows 11 über die DWM-Schnittstelle (**ungetestet**, Rückfall auf einfarbige Fläche).
+
+## Installer bauen
+
+| | Windows | macOS |
+|---|---|---|
+| Skript | `packaging\windows\build.ps1` | `packaging/macos/build_dmg.sh` |
+| Ergebnis | `dist\FotoSortierer-Setup.exe` (Inno Setup, Startmenü, Deinstallation) | `dist/FotoSortierer.dmg` mit `FotoSortierer.app` |
+| Voraussetzung | Python 3.12, Inno Setup 6 | Python 3.12 |
+
+Alternativ baut der GitHub-Actions-Workflow `.github/workflows/build.yml` beide Pakete (manuell starten oder Tag `v*`).
+Es wird nicht signiert (Eigengebrauch): Windows SmartScreen warnt beim ersten Start einmalig → „Trotzdem ausführen“;
+macOS fragt bei heruntergeladener App einmalig in *Systemeinstellungen → Datenschutz & Sicherheit*.
+
+`packaging/fetch_exiftool.py` lädt ExifTool in das Paket. Fehlt ExifTool, arbeitet die App mit einem eingebauten
+Leser (Pillow für JPG/HEIC/PNG/WebP, MP4/MOV-Zeitstempel aus dem `mvhd`-Atom) – RAW-Dateien ohne JPG haben dann
+keine Metadaten.
+
+## Wie es funktioniert
+
+| Baustein | Datei |
+|---|---|
+| Einsammeln, Live Photos / RAW+JPG / .aae / .xmp bündeln, Cloud- und Sperr-Erkennung | `fotosortierer/scanner.py` |
+| Metadaten (ExifTool, Fallback) und Datum aus Dateinamen | `fotosortierer/metadata.py` |
+| Art erkennen, Aufnahmedatum (EXIF → CreateDate → Dateiname → Änderungsdatum), Zielordner | `fotosortierer/classify.py` |
+| Helligkeit, Schärfe (Laplace-Varianz je Kachel 4×4, schärfste zählt), pHash | `fotosortierer/quality.py` |
+| Kalibrierung je Kamera (≈40 Fotos einordnen, Rastersuche) | `fotosortierer/calibration.py` |
+| Ähnliche Bilder (pHash-Abstand ≤ 8, nur gleicher Tag, Bestwahl) | `fotosortierer/similarity.py` |
+| Sicheres Verschieben, Namenskonflikte (SHA-256), Rückgängig | `fotosortierer/fileops.py` |
+| Protokoll und Analyse-Cache (SQLite) | `fotosortierer/store.py` |
+| Ablaufsteuerung (Analyse → Plan → Ausführung → Prüfung → Ähnliche) | `fotosortierer/pipeline.py` |
+| Oberfläche (PySide6) | `fotosortierer/gui/` |
+
+Startwerte der Grenzwerte (laut Konzept **keine gesicherten Werte** – per Kalibrierung anpassen):
+dunkel = Mittelwert < 40 **und** > 50 % Pixel < 30 · hell = > 25 % Pixel ≥ 250 **oder** Mittelwert > 215 ·
+unscharf = schärfste Kachel < 100. Nachtaufnahmen (Belichtung ≥ 1/4 s oder ISO ≥ 1600) werden bei
+„dunkel“/„unscharf“ nur markiert, nicht verschoben.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+## Bekannte Grenzen / ungeprüft
+
+- **iCloud für Windows:** Ob Verschieben im Ordner „iCloud Fotos“ auf die iCloud-Mediathek durchschlägt, ist
+  nicht geprüft (Vermutung aus dem Konzept). Die App warnt bei Cloud-Ordnern; empfohlen ist eine Kopie außerhalb.
+- **Nur-online-Dateien** werden über Windows-Dateiattribute bzw. das macOS-Flag `SF_DATALESS` und
+  `.icloud`-Platzhalter erkannt; auf echten Rechnern noch nicht getestet.
+- **ExifTool auf macOS** braucht Perl; ob künftige macOS-Versionen Perl weiter mitliefern, ist offen.
+- Bildschirmauflösungen für die Screenshot-Erkennung sind eine Auswahl gängiger Werte.
+- Oberfläche nur unter Linux (ohne Segoe-Schriften, ohne Mica) getestet. Die Zeichen-Codes der Fluent-Symbole und
+  die Farbwerte der Theme-Tokens sind aus der Microsoft-Dokumentation übernommen, aber auf Windows nicht verglichen.
