@@ -15,6 +15,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -29,12 +30,21 @@ def fetch(url: str) -> bytes:
         return r.read()
 
 
+def all_links(html: str) -> list[str]:
+    """Alle href-Ziele, mit doppelten, einfachen oder ohne Anführungszeichen, absolut aufgelöst."""
+    raw = re.findall(r"""href\s*=\s*["']?([^"'\s>]+)""", html, flags=re.I)
+    return [urllib.parse.urljoin(BASE, h) for h in raw]
+
+
 def find_link(html: str, pattern: str) -> str:
-    links = re.findall(r'href="([^"]*?' + pattern + r')"', html)
-    if not links:
+    links = all_links(html)
+    hits = [u for u in links if re.search(pattern + r"(/download)?$", u.split("?")[0], flags=re.I)]
+    if not hits:
+        archives = [u for u in links if re.search(r"(\.zip|\.tar\.gz|\.tgz|\.pkg|\.dmg|exiftool[^/]*)(/download)?$", u.split("?")[0], re.I)]
+        print("Gefundene Archiv-Links:", *archives or ["(keine)"], sep="\n  ")
+        print(f"HTML-Länge: {len(html)} Zeichen; Anfang: {html[:300]!r}")
         raise RuntimeError(f"Kein Download-Link für {pattern} auf {BASE} gefunden")
-    link = links[0]
-    return link if link.startswith("http") else BASE + link.lstrip("/")
+    return hits[0]
 
 
 def main() -> int:
