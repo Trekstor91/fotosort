@@ -1,0 +1,59 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl libegl1 libgl1
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python packaging/fetch_exiftool.py
+        continue-on-error: true
+      - run: pyinstaller packaging/FotoSortierer.spec --noconfirm
+      - run: choco install innosetup -y --no-progress
+      - run: iscc packaging\windows\FotoSortierer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FotoSortierer-Windows
+          path: dist/FotoSortierer-Setup.exe
+
+  macos:
+    needs: test
+    runs-on: macos-latest   # Apple Silicon; für Intel-Macs einen Intel-Runner ergänzen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python packaging/fetch_exiftool.py
+        continue-on-error: true
+      - run: pyinstaller packaging/FotoSortierer.spec --noconfirm
+      - run: |
+          STAGE=$(mktemp -d)
+          cp -R dist/FotoSortierer.app "$STAGE/"
+          ln -s /Applications "$STAGE/Programme"
+          hdiutil create -volname FotoSortierer -srcfolder "$STAGE" -ov -format UDZO dist/FotoSortierer.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FotoSortierer-macOS
+          path: dist/FotoSortierer.dmg
