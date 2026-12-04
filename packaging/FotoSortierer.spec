@@ -38,7 +38,7 @@ if sys.platform == "darwin":
         name="FotoSortierer.app",
         bundle_identifier="de.eigengebrauch.fotosortierer",
         info_plist={
-            "CFBundleShortVersionString": "1.1.0",
+            "CFBundleShortVersionString": "1.2.0",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
         },

@@ -91,6 +91,7 @@ def _clear(layout):
 class StartPage(Page):
     start_requested = Signal(Path)
     similar_only_requested = Signal(Path)
+    review_requested = Signal(Path)
 
     def __init__(self, settings: Settings):
         super().__init__("Ordner aufräumen",
@@ -159,6 +160,10 @@ class StartPage(Page):
         self.similar_btn.setToolTip("Ohne Sortieren und Qualitätsprüfung: fast gleiche Fotos im Ordner finden "
                                     "und auswählen, welche bleiben")
         self.similar_btn.clicked.connect(self._start_similar)
+        self.review_btn = self.footer.add_right(icon_button("Fotos sichten", "check"))
+        self.review_btn.setToolTip("Ohne Sortieren: jedes Foto einzeln ansehen und per Taste behalten [1] oder "
+                                   "aussortieren [2]")
+        self.review_btn.clicked.connect(self._start_review)
         self.start_btn = self.footer.add_right(accent_button("Analyse starten"))
         self.start_btn.clicked.connect(self._start)
         self.load_settings()
@@ -206,6 +211,7 @@ class StartPage(Page):
         ok = bool(p and p.is_dir())
         self.start_btn.setEnabled(ok)
         self.similar_btn.setEnabled(ok)
+        self.review_btn.setEnabled(ok)
         self.cloud.hide()
         self.info.setText("" if ok else ("Dieser Ordner existiert nicht." if p else "Bitte einen Ordner wählen."))
         if not ok:
@@ -216,6 +222,7 @@ class StartPage(Page):
                            "Fotos zuerst exportieren: Fotos-App → Exportieren → Unveränderte Originale exportieren.")
             self.start_btn.setEnabled(False)
             self.similar_btn.setEnabled(False)
+            self.review_btn.setEnabled(False)
             return
         cloud = detect_cloud_folder(p)
         if cloud:
@@ -235,6 +242,12 @@ class StartPage(Page):
         if p and p.is_dir():
             self.store_settings()
             self.similar_only_requested.emit(p)
+
+    def _start_review(self):
+        p = self.folder()
+        if p and p.is_dir():
+            self.store_settings()
+            self.review_requested.emit(p)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -1131,6 +1144,188 @@ class SimilarPage(Page):
         self._update_focus()
 
 
+# =========================================================================== Fotos sichten
+
+REVIEW_EDGE = 1600
+REVIEW_TEXT = {"keep": "behalten", "reject": "aussortiert"}
+
+
+class ReviewPage(Page):
+    """Ein Foto nach dem anderen: Behalten oder Aussortieren – das nächste erscheint sofort."""
+    decision_requested = Signal(object, str)    # PlanEntry, keep | reject
+    finish_requested = Signal()
+
+    def __init__(self):
+        super().__init__("Fotos sichten",
+                         "Behalten [1] oder Aussortieren [2] – das nächste Foto erscheint sofort. Aussortiertes "
+                         "liegt in _Aussortiert, nichts wird gelöscht.", scroll=False)
+        self.thumbs = ThumbLoader(None, self)
+        self.entries: list[PlanEntry] = []
+        self.verdicts: list[str] = []
+        self.root = Path()
+        self.idx = 0
+        self._pm = QPixmap()
+        self.msg = self.add_infobar(InfoBar())
+
+        row = QHBoxLayout()
+        self.pos_lbl = label("", "body_strong")
+        row.addWidget(self.pos_lbl, 1)
+        self.state_lbl = label("", "body", secondary=True)
+        row.addWidget(self.state_lbl)
+        self.body.addLayout(row)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(4)
+        self.body.addWidget(self.bar)
+        self.img = QLabel("")
+        self.img.setObjectName("ImageWell")
+        self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.img.setMinimumSize(480, 320)
+        self.img.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.body.addWidget(self.img, 1)
+        self.info = label("", "caption", secondary=True)
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.body.addWidget(self.info)
+
+        self.back_btn = self.footer.add_left(icon_button("Zurück", "back"))
+        self.back_btn.setToolTip("Rücktaste oder ←: voriges Foto, Entscheidung lässt sich dort ändern")
+        self.back_btn.clicked.connect(self.back)
+        self.zoom_btn = self.footer.add_left(icon_button("Großansicht", "zoom"))
+        self.zoom_btn.setToolTip("Taste Z")
+        self.zoom_btn.clicked.connect(self._open)
+        self.done_btn = self.footer.add_right(icon_button("Fertig – zum Bericht", "report"))
+        self.done_btn.setToolTip("Jederzeit möglich; nach dem letzten Foto auch mit Enter")
+        self.done_btn.clicked.connect(self.finish_requested.emit)
+        self.reject_btn = self.footer.add_right(icon_button("Aussortieren  [2]", "cancel"))
+        self.reject_btn.setToolTip("Taste 2 oder Entf: nach _Aussortiert verschieben")
+        self.reject_btn.clicked.connect(lambda: self.decide("reject"))
+        self.keep_btn = self.footer.add_right(accent_button("Behalten  [1]"))
+        self.keep_btn.setToolTip("Taste 1 oder →: Foto bleibt, wo es ist")
+        self.keep_btn.clicked.connect(lambda: self.decide("keep"))
+
+        for keys, fn in ((("1", Qt.Key.Key_Right), lambda: self.decide("keep")),
+                         (("2", Qt.Key.Key_Delete), lambda: self.decide("reject")),
+                         ((Qt.Key.Key_Backspace, Qt.Key.Key_Left), self.back),
+                         (("Z",), self._open),
+                         ((Qt.Key.Key_Return, Qt.Key.Key_Enter), self._enter)):
+            for k in keys:
+                QShortcut(QKeySequence(k), self, activated=fn)
+
+    # ------------------------------------------------------------------ Daten
+    def set_entries(self, entries: list[PlanEntry], root: Path, exiftool=None):
+        self.root = root
+        self.thumbs.exiftool = exiftool
+        self.thumbs.cache.clear()
+        self.entries = entries
+        self.verdicts = [""] * len(entries)
+        self.idx = 0
+        self.msg.hide()
+        self.bar.setRange(0, max(1, len(entries)))
+        self._show()
+
+    def _counts(self) -> tuple[int, int]:
+        return self.verdicts.count("keep"), self.verdicts.count("reject")
+
+    @property
+    def finished(self) -> bool:
+        return self.idx >= len(self.entries)
+
+    def _show(self):
+        keep, reject = self._counts()
+        n = len(self.entries)
+        self.bar.setValue(keep + reject)
+        self.state_lbl.setText(f"behalten {keep}  ·  aussortiert {reject}")
+        for b in (self.keep_btn, self.reject_btn, self.zoom_btn):
+            b.setEnabled(not self.finished)
+        self.back_btn.setEnabled(self.idx > 0)
+        self._pm = QPixmap()
+        self.img.setPixmap(QPixmap())
+        if self.finished:
+            self.pos_lbl.setText(f"Alle {n} Fotos gesichtet")
+            self.img.setText("Fertig.\n\nMit „Zurück“ kannst du Entscheidungen noch ändern.")
+            self.info.setText("")
+            self.msg.set("success", "Alle Fotos gesichtet.",
+                         f"{keep} behalten, {reject} nach _Aussortiert verschoben – nichts wurde gelöscht.")
+            return
+        e = self.entries[self.idx]
+        cur = REVIEW_TEXT.get(self.verdicts[self.idx], "")
+        self.pos_lbl.setText(f"Foto {self.idx + 1} von {n}" + (f"  ·  bisher: {cur}" if cur else ""))
+        u = e.unit
+        when = u.date.strftime("%d.%m.%Y %H:%M") if u.date else "ohne Datum"
+        self.info.setText(f"{_rel(u.primary, self.root)}  ·  {when}"
+                          + (f"  ·  {u.meta.camera_key}" if u.meta.has_camera else ""))
+        self.img.setText("Lade …")
+        want = self.idx
+        self.thumbs.request(self._path(e), REVIEW_EDGE, lambda pm: self._set_pm(pm, want))
+        # die nächsten Fotos schon vorladen, damit sie sofort erscheinen
+        for j in (self.idx + 1, self.idx + 2):
+            if j < n:
+                self.thumbs.request(self._path(self.entries[j]), REVIEW_EDGE, lambda _pm: None)
+        self._prune()
+
+    @staticmethod
+    def _path(e: PlanEntry) -> Path:
+        return e.location[0] if e.location else e.unit.primary
+
+    def _prune(self):
+        """Nur die Bilder rund um die aktuelle Position im Speicher halten."""
+        near = {f"{self._path(self.entries[j])}|{REVIEW_EDGE}"
+                for j in range(max(0, self.idx - 2), min(len(self.entries), self.idx + 3))}
+        for k in [k for k in self.thumbs.cache if k not in near]:
+            del self.thumbs.cache[k]
+
+    def _set_pm(self, pm: QPixmap, idx: int):
+        if idx != self.idx or self.finished:
+            return
+        if pm.isNull():
+            self.img.setText("(Bild konnte nicht geladen werden)")
+            return
+        self._pm = pm
+        self._scale()
+
+    def _scale(self):
+        if not self._pm.isNull():
+            self.img.setPixmap(self._pm.scaled(self.img.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                               Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._scale()
+
+    # ------------------------------------------------------------------ Bedienung
+    def decide(self, verdict: str):
+        if self.finished or not self.isVisible():
+            return
+        e = self.entries[self.idx]
+        self.decision_requested.emit(e, verdict)   # MainWindow verschiebt und ruft decided() auf
+
+    def decided(self, ok: bool, error: str = ""):
+        if not ok:
+            self.msg.set("error", "Nicht verschoben.", error or "Die Datei konnte nicht verschoben werden.")
+            return
+        self.msg.hide()
+        self.verdicts[self.idx] = "reject" if self.entries[self.idx].rejected else "keep"
+        self.idx += 1
+        self._show()
+
+    def back(self):
+        if self.idx > 0 and self.isVisible():
+            self.idx -= 1
+            self.msg.hide()
+            self._show()
+
+    def _enter(self):
+        if self.finished and self.isVisible():
+            self.finish_requested.emit()
+
+    def _open(self):
+        if self.finished or not self.isVisible():
+            return
+        e = self.entries[self.idx]
+        ImageViewer(self._path(e), e.unit.primary.name, self.thumbs.exiftool, self).exec()
+
+
 # =========================================================================== Bericht
 
 class ReportPage(Page):
@@ -1180,6 +1375,8 @@ class ReportPage(Page):
         lg.add("similar", "Exakte Duplikate", rep["duplicates"])
         lg.add("warning", "Qualität (dunkel, hell, unscharf)", rep["quality"])
         lg.add("similar", "Ähnliche Bilder", rep["similar"])
+        if rep.get("review"):
+            lg.add("check", "Beim Sichten aussortiert", rep["review"])
         if rep["undone"]:
             lg.add_title("Zurückgespielt")
             lg.add("undo", "Verschiebungen", rep["undone"])

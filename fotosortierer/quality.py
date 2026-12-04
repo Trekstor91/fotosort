@@ -18,7 +18,7 @@ ANALYSIS_EDGE = 1024
 TILES = 4
 
 REASON_LABEL = {"dark": "zu dunkel", "bright": "zu hell", "blur": "unscharf", "similar": "ähnlich",
-                "duplicate": "Duplikat"}
+                "duplicate": "Duplikat", "manual": "von Hand aussortiert"}
 
 
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:

@@ -21,6 +21,7 @@ from .similarity import Candidate, Group, find_groups
 from .store import Cache, Journal, file_key
 
 MIN_PHOTOS_FOR_CALIBRATION = 15
+REVIEW_KINDS = ("photo", "screenshot")   # „Fotos sichten“: alle Bilder, keine Videos
 
 
 class Cancelled(Exception):
@@ -517,14 +518,63 @@ class Session:
     def skip_similar(self, group: Group) -> None:
         """Gruppe überspringen: wird beim nächsten Lauf erneut vorgelegt."""
 
+    # ------------------------------------------------------------------ Fotos sichten (von Hand)
+
+    def review_entries(self, include_reviewed: bool = False) -> list[PlanEntry]:
+        """Fotos und Screenshots zum Sichten, nach Aufnahmedatum sortiert.
+
+        Direkt im gewählten Ordner (auch in bereits sortierten Unterordnern, nicht in _Aussortiert).
+        Bereits gesichtete Fotos fallen heraus, außer include_reviewed=True.
+        """
+        units = scan(self.root, self.settings.include_subfolders,
+                     skip_app_dirs={DIR_REJECTED, DIR_APP}).units
+        self._load_units(units, lambda u: False)
+        done = {} if include_reviewed else self.journal.reviewed()
+        units = [u for u in units if u.kind in REVIEW_KINDS and not (u.sha and u.sha in done)]
+        units.sort(key=lambda u: (u.date is None, u.date or 0, str(u.primary)))
+        return [PlanEntry(u, "stay", location=list(u.files)) for u in units]
+
+    def review_reject(self, e: PlanEntry) -> bool:
+        """„Aussortieren“: sofort nach _Aussortiert (protokolliert, rückgängig machbar)."""
+        if not e.rejected:
+            if not self._move(e, self.root / DIR_REJECTED, "review", "manual", dup_check=False):
+                return False
+            e.rejected = True
+        e.status, e.quality_reason = "done", "manual"
+        if e.unit.sha:
+            self.journal.set_reviewed(e.unit.sha, "reject")
+        self.journal.finish_run(self.run_id, "done")
+        return True
+
+    def review_keep(self, e: PlanEntry) -> bool:
+        """„Behalten“: bleibt liegen; war es schon aussortiert, wird es zurückgeholt."""
+        if e.rejected:
+            moves = [m for m in self.journal.moves(unit=e.unit.id, phase="review") if m["state"] == "done"]
+            count, errs = self.mover.undo_moves(moves)
+            self.errors.extend(errs)
+            if not count:
+                return False
+            e.location = [self.journal.abs(m["src"]) for m in moves]
+            e.rejected = False
+        e.status, e.quality_reason = "done", None
+        if e.unit.sha:
+            self.journal.set_reviewed(e.unit.sha, "keep")
+        return True
+
     # ------------------------------------------------------------------ Rückgängig / Bericht
 
     def undo_run(self, run_id: Optional[int] = None, progress=None) -> tuple[int, list[str]]:
         rid = run_id if run_id is not None else self.run_id
         if rid is None:
             return 0, []
-        count, errs = self.mover.undo_moves(self.journal.moves(run_id=rid), progress)
+        moves = self.journal.moves(run_id=rid)
+        count, errs = self.mover.undo_moves(moves, progress)
         self.journal.finish_run(rid, "undone")
+        # beim Sichten Aussortiertes, das wieder zurückliegt, beim nächsten Sichten erneut vorlegen
+        undone = {m["id"] for m in self.journal.moves(run_id=rid, phase="review", state="undone")}
+        for m in moves:
+            if m["phase"] == "review" and m["id"] in undone and m["sha"]:
+                self.journal.set_reviewed(m["sha"], None)
         if self.plan and rid == self.run_id:
             for e in self.plan.entries:
                 e.location = list(e.unit.files)
@@ -550,6 +600,7 @@ class Session:
             "duplicates": len(units_by_phase.get("duplicate", ())),
             "quality": len(units_by_phase.get("quality", ())),
             "similar": len(units_by_phase.get("similar", ())),
+            "review": len(units_by_phase.get("review", ())),
             "by_folder": dict(dest),
             "unknown": [str(u.primary) for u in (self.plan.unknown if self.plan else [])],
             "skipped": [(str(s.path), s.reason) for s in (self.plan.skipped if self.plan else [])],

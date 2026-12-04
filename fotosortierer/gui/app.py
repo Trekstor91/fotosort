@@ -17,11 +17,11 @@ from ..pipeline import Control, Session
 from . import theme
 from .calibration_dialog import CalibrationDialog
 from .common import ThumbLoader, Worker
-from .pages import (PreviewPage, ProgressPage, QualityPage, ReportPage, SettingsPage, SimilarPage,
+from .pages import (PreviewPage, ProgressPage, QualityPage, ReportPage, ReviewPage, SettingsPage, SimilarPage,
                     StartPage)
 from .widgets import NavView, accent_button, label
 
-STEPS = ["start", "preview", "quality", "similar", "report"]
+STEPS = ["start", "preview", "quality", "similar", "review", "report"]
 
 
 class MainWindow(QMainWindow):
@@ -45,6 +45,7 @@ class MainWindow(QMainWindow):
         self.nav.add("preview", "Vorschau", "preview")
         self.nav.add("quality", "Qualitätsprüfung", "photo")
         self.nav.add("similar", "Ähnliche Bilder", "similar")
+        self.nav.add("review", "Fotos sichten", "check")
         self.nav.add("report", "Bericht", "report")
         self.nav.add("settings", "Einstellungen", "settings", bottom=True)
         self.nav.selected.connect(self._nav)
@@ -64,16 +65,18 @@ class MainWindow(QMainWindow):
         self.preview = PreviewPage()
         self.quality = QualityPage(self.thumbs)
         self.similar = SimilarPage(self.thumbs)
+        self.review = ReviewPage()
         self.report = ReportPage()
         self.settings_page = SettingsPage()
         self.pages = {"start": self.start, "progress": self.progress, "preview": self.preview,
-                      "quality": self.quality, "similar": self.similar, "report": self.report,
+                      "quality": self.quality, "similar": self.similar, "review": self.review, "report": self.report,
                       "settings": self.settings_page}
         for w in self.pages.values():
             self.stack.addWidget(w)
 
         self.start.start_requested.connect(self.begin)
         self.start.similar_only_requested.connect(self.begin_similar_only)
+        self.start.review_requested.connect(self.begin_review)
         self.progress.pause_toggled.connect(lambda on: self.control.pause() if on else self.control.resume())
         self.progress.cancel_requested.connect(self._cancel)
         self.preview.back_requested.connect(self._to_start)
@@ -85,6 +88,8 @@ class MainWindow(QMainWindow):
         self.similar.apply_requested.connect(self._apply_similar)
         self.similar.finish_requested.connect(self._show_report)
         self.similar.threshold_changed.connect(self._regroup_similar)
+        self.review.decision_requested.connect(self._review_decide)
+        self.review.finish_requested.connect(self._show_report)
         self.report.undo_requested.connect(self._undo)
         self.report.open_folder_requested.connect(
             lambda: self.session and QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.root))))
@@ -220,6 +225,47 @@ class MainWindow(QMainWindow):
                   self._with_progress(lambda: s.similar_groups(standalone=True)), done,
                   note="Es wird noch nichts verschoben – du entscheidest pro Gruppe.", step="similar")
 
+    def begin_review(self, folder: Path, include_reviewed: bool = False):
+        """„Fotos sichten“: jedes Foto einzeln behalten oder aussortieren – ohne Sortieren."""
+        self._reset_steps()
+        s = self._new_session(folder)
+        if not self._resolve_interrupted(s):
+            return
+
+        def done(entries):
+            if entries:
+                return self._show_review(entries)
+            if s.journal.reviewed():
+                r = QMessageBox.question(
+                    self, APP_NAME, "Alle Fotos in diesem Ordner sind schon gesichtet.\n\n"
+                                    "Noch einmal von vorn beginnen? Deine bisherigen Entscheidungen werden dafür "
+                                    "vergessen; Aussortiertes bleibt in _Aussortiert.")
+                if r == QMessageBox.StandardButton.Yes:
+                    s.journal.clear_reviewed()
+                    return self.begin_review(folder)
+            else:
+                QMessageBox.information(self, APP_NAME, "Keine Fotos zum Sichten gefunden.")
+            self._to_start()
+
+        self._run("Fotos zum Sichten einlesen",
+                  self._with_progress(lambda: s.review_entries(include_reviewed)), done,
+                  note="Es wird noch nichts verschoben. Bereits gesichtete Fotos werden übersprungen.",
+                  step="review")
+
+    def _show_review(self, entries):
+        s = self.session
+        self.nav.set_enabled("review", True)
+        self.nav.set_enabled("report", True)
+        self.review.set_entries(entries, s.root, s.reader.exiftool)
+        self.show_page("review")
+        self.review.setFocus()
+
+    def _review_decide(self, entry, verdict: str):
+        s = self.session
+        n_err = len(s.errors)
+        ok = s.review_reject(entry) if verdict == "reject" else s.review_keep(entry)
+        self.review.decided(ok, "; ".join(s.errors[n_err:][-3:]) or entry.error)
+
     def _analysis_done(self, need: list[str]):
         s = self.session
         if need and s.settings.phase_quality:
@@ -346,7 +392,7 @@ class MainWindow(QMainWindow):
             return
 
         def done(res):
-            for k in ("quality", "similar"):
+            for k in ("quality", "similar", "review"):
                 self.nav.set_enabled(k, False)
             self._show_report()
 

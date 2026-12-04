@@ -97,6 +97,7 @@ class Journal:
             CREATE INDEX IF NOT EXISTS moves_unit ON moves(unit);
             CREATE TABLE IF NOT EXISTS keep_quality (sha TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS similar_seen (sha TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS reviewed (sha TEXT PRIMARY KEY, verdict TEXT, ts TEXT);
             """
         )
         self.db.commit()
@@ -185,6 +186,25 @@ class Journal:
     def similar_seen(self) -> set[str]:
         with self._lock:
             return {r[0] for r in self.db.execute("SELECT sha FROM similar_seen")}
+
+    def set_reviewed(self, sha: str, verdict: Optional[str]) -> None:
+        """Sichten: Entscheidung merken (keep | reject); None vergisst sie wieder."""
+        with self._lock:
+            if verdict is None:
+                self.db.execute("DELETE FROM reviewed WHERE sha=?", (sha,))
+            else:
+                self.db.execute("INSERT OR REPLACE INTO reviewed (sha, verdict, ts) VALUES (?,?,?)",
+                                (sha, verdict, datetime.now().isoformat(timespec="seconds")))
+            self.db.commit()
+
+    def reviewed(self) -> dict[str, str]:
+        with self._lock:
+            return {r[0]: r[1] for r in self.db.execute("SELECT sha, verdict FROM reviewed")}
+
+    def clear_reviewed(self) -> None:
+        with self._lock:
+            self.db.execute("DELETE FROM reviewed")
+            self.db.commit()
 
     @contextmanager
     def batch(self):
