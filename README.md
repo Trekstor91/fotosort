@@ -19,7 +19,7 @@ Meine Fotos/
 ├── Videos/2025/07 Juli/ …
 ├── Screenshots/              (alle in einem Ordner)
 ├── Ohne Datum/               (nur wenn die Option aktiv ist)
-├── _Aussortiert/             (dunkel, hell, unscharf, ähnlich, Duplikate – alles hier, ohne Unterordner)
+├── _Aussortiert/             (dunkel, hell, unscharf, ähnlich, Duplikate, beim Sichten aussortiert – ohne Unterordner)
 └── .fotosortierer/           (Protokoll journal.db, Cache cache.db, Kalibrierprofile profiles.json)
 ```
 
@@ -51,7 +51,8 @@ Gestaltet nach dem Skill `windows-design` (installiert unter `.claude/skills/win
 Lizenz in `SOURCE.md`). Gewählt wurde PySide6 mit übertragenen Fluent-Regeln, damit Windows und macOS eine
 Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/ui-brief.md`.
 
-- Navigationsleiste links (Ordner · Vorschau · Qualitätsprüfung · Ähnliche Bilder · Bericht, unten Einstellungen),
+- Navigationsleiste links (Ordner · Vorschau · Qualitätsprüfung · Ähnliche Bilder · Fotos sichten · Bericht,
+  unten Einstellungen),
   Schritte werden freigeschaltet, sobald sie erreichbar sind.
 - Einstellungskarten mit Ein/Aus-Schaltern, InfoBars für Hinweise, Ledger-Zeilen für Zahlen,
   Bildraster mit Prüfleiste für Qualitätsprüfung und ähnliche Bilder.
@@ -61,6 +62,13 @@ Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/
   Ähnlichkeit wählbar („fast identisch“ / „sehr ähnlich“ / „ähnlich“, pHash-Abstand 4 / 8 / 12), auch während
   der Auswahl. Schnellwahl „Alle behalten“ / „Nur Vorschlag“, Vergleichsansicht mit ← → durch die Gruppe,
   Tasten 1–9 für die Haken.
+- **Fotos sichten** (von Hand): „Fotos sichten“ auf der Startseite zeigt jedes Bild (Fotos, Screenshots und auch unbekannte Bilder, z. B. ohne Kameradaten oder Datum; keine Videos)
+  im gewählten Ordner einzeln und groß, nach Aufnahmedatum sortiert (Bilder ohne Datum am Ende) – ohne Sortieren und Qualitätsprüfung.
+  Tasten: **1** oder **→** = *Behalten* (bleibt, wo es ist), **2** oder **Entf** = *Aussortieren* (sofort nach
+  `_Aussortiert`), **Rücktaste** oder **←** = voriges Foto (Entscheidung lässt sich dort ändern, Aussortiertes wird
+  zurückgeholt), **Z** = Großansicht, **Enter** nach dem letzten Foto = Bericht. Das nächste Foto erscheint sofort
+  (die folgenden werden vorgeladen). Gesichtete Fotos werden beim nächsten Mal übersprungen; sind alle gesichtet,
+  fragt die App, ob von vorn begonnen werden soll. Alles steht im Protokoll und ist rückgängig machbar.
 - Segoe UI Variable und Segoe Fluent Icons unter Windows; auf dem Mac Systemschrift und eigene Strichsymbole.
 - Hell/dunkel folgt dem System, Akzentfarbe vom System, im Windows-Kontrastmodus Systemfarben.
   Erzwingen zum Testen: Umgebungsvariable `FOTOSORTIERER_THEME=dark` bzw. `light`.
@@ -102,7 +110,7 @@ keine Metadaten.
 | Ähnliche Bilder (pHash-Abstand ≤ 8, nur gleicher Tag, Bestwahl) | `fotosortierer/similarity.py` |
 | Sicheres Verschieben, Namenskonflikte (SHA-256), Rückgängig | `fotosortierer/fileops.py` |
 | Protokoll und Analyse-Cache (SQLite) | `fotosortierer/store.py` |
-| Ablaufsteuerung (Analyse → Plan → Ausführung → Prüfung → Ähnliche) | `fotosortierer/pipeline.py` |
+| Ablaufsteuerung (Analyse → Plan → Ausführung → Prüfung → Ähnliche; Fotos sichten) | `fotosortierer/pipeline.py` |
 | Oberfläche (PySide6) | `fotosortierer/gui/` |
 
 Startwerte der Grenzwerte (laut Konzept **keine gesicherten Werte** – per Kalibrierung anpassen):

@@ -3,7 +3,7 @@
 ; Bauen:  iscc packaging\windows\FotoSortierer.iss
 
 #define AppName "FotoSortierer"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 
 [Setup]
 AppId={{6C1F0E52-4F3B-4C55-9C1E-0B7F3E2A9D41}

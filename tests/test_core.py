@@ -270,3 +270,46 @@ def test_similar_standalone_and_regroup(sample_dir):
 
 def test_similar_level_index():
     assert [similar_level_index(t) for t in (0, 4, 7, 8, 10, 12, 30)] == [0, 0, 1, 1, 1, 2, 2]
+
+
+def test_review_keep_reject_and_undo(sample_dir):
+    """„Fotos sichten“: Aussortieren verschiebt sofort, Behalten holt zurück, Gesichtetes wird übersprungen."""
+    before = tree(sample_dir)
+    s = Session(sample_dir, Settings(workers=1))
+    entries = s.review_entries()
+    assert tree(sample_dir) == before, "Einlesen allein darf nichts verschieben"
+    names = [e.unit.primary.name for e in entries]
+    assert "IMG_0001.JPG" in names and "VID_20250801_120000.mp4" not in names
+    assert "bild_ohne_alles.jpg" in names, "auch unbekannte Bilder werden vorgelegt"
+    assert "notizen.txt" not in names
+    assert all(e.unit.sha for e in entries)
+    dates = [e.unit.date for e in entries if e.unit.date]
+    assert dates == sorted(dates)
+
+    unknown = next(e for e in entries if e.unit.primary.name == "bild_ohne_alles.jpg")
+    assert entries[-1] is unknown, "ohne Datum ans Ende"
+    first, second, third = entries[0], entries[1], entries[2]
+    assert s.review_reject(first) and first.rejected
+    assert first.location[0].parent == sample_dir / "_Aussortiert"
+    assert not first.unit.primary.exists()
+    assert s.review_keep(second) and not second.rejected
+    assert s.review_reject(third)
+    # Meinung geändert: zurückholen
+    assert s.review_keep(third) and not third.rejected and third.unit.primary.exists()
+    assert s.report()["review"] == 1
+
+    # erneutes Sichten: Entschiedenes kommt nicht wieder, Aussortiertes liegt nicht mehr im Ordner
+    rest = {e.unit.primary for e in s.review_entries()}
+    assert not rest & {first.unit.primary, second.unit.primary, third.unit.primary}
+    assert len(rest) == len(entries) - 3
+    # unbekanntes Bild aussortieren und zurückholen
+    assert s.review_reject(unknown) and (sample_dir / "_Aussortiert" / "bild_ohne_alles.jpg").exists()
+    assert s.review_keep(unknown) and unknown.unit.primary.exists()
+
+    count, errs = s.undo_run()
+    assert not errs and tree(sample_dir) == before
+    # nach dem Rückgängigmachen wird das zurückgeholte Foto wieder vorgelegt
+    assert first.unit.primary in {e.unit.primary for e in s.review_entries()}
+    s.journal.clear_reviewed()
+    assert len(s.review_entries()) == len(entries)
+    s.close()

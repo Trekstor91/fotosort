@@ -30,6 +30,7 @@ App Windows-artig aus, nutzt dort aber die Systemschrift statt Segoe UI Variable
 │ 👁 Vorschau           │ InfoBar(s)                                            │
 │ 🖼 Qualitätsprüfung   │ Seiteninhalt                                          │
 │ ⧉ Ähnliche Bilder     │                                                       │
+│ ✓ Fotos sichten       │                                                       │
 │ 📄 Bericht            │                                                       │
 │ ───────────────       │                        Befehle rechts: [Sekundär] [Primär]│
 │ ⚙ Einstellungen       │                                                       │
@@ -48,6 +49,8 @@ App Windows-artig aus, nutzt dort aber die Systemschrift statt Segoe UI Variable
 - Ähnliche Bilder: ←/→ Bild, Leertaste Haken, Enter übernehmen, S überspringen, Z Großansicht, ↑/↓ Gruppe.
 - Qualitätsprüfung: Mehrfachauswahl im Raster, Entf/Z zurückholen (Taste R), Doppelklick Großansicht.
 - Kalibrierung: 1–4 einordnen, Rücktaste zurück.
+- Fotos sichten: 1/→ Behalten, 2/Entf Aussortieren, Rücktaste/← voriges Foto, Z Großansicht, Enter (am Ende) Bericht.
+  Primäraktion „Behalten“; das nächste Foto erscheint sofort, die zwei folgenden werden vorgeladen.
 
 ## Zustände
 
@@ -57,6 +60,7 @@ App Windows-artig aus, nutzt dort aber die Systemschrift statt Segoe UI Variable
 | Vorschau | nichts zu tun → InfoBar Info, Ausführen aus | Fortschritt | ExifTool fehlt → InfoBar Warnung | Ledger |
 | Qualität | nichts aussortiert → wird übersprungen | Neubewertung → Fortschritt | Zurückholen fehlgeschlagen → InfoBar Fehler | Zähler aktualisiert |
 | Ähnliche | keine Gruppen → wird übersprungen | Suche → Fortschritt | Verschieben fehlgeschlagen → InfoBar | alle entschieden → InfoBar Erfolg |
+| Fotos sichten | keine Fotos → Hinweis; alle gesichtet → Rückfrage „von vorn?“ | Einlesen → Fortschritt, Bild → „Lade …“ | Verschieben fehlgeschlagen → InfoBar Fehler | alle gesichtet → InfoBar Erfolg |
 | Bericht | – | Rückgängig → Fortschritt | Hinweise → InfoBar Warnung | InfoBar Erfolg „nichts gelöscht“ |
 
 ## Visuelle Regeln (aus dem Skill übertragen)
