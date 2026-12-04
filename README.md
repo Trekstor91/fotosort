@@ -91,8 +91,47 @@ Push auf `main` (die Pakete liegen dann unter „Artifacts“ des Laufs).
 `FotoSortierer.dmg` an. Gibt es das Release zu dieser Version schon, passiert nichts. Für eine neue Version
 `APP_VERSION` in `fotosortierer/config.py` **und** `version` in `pyproject.toml` erhöhen – der Test-Job prüft,
 dass beide übereinstimmen.
-Es wird nicht signiert (Eigengebrauch): Windows SmartScreen warnt beim ersten Start einmalig → „Trotzdem ausführen“;
-macOS fragt bei heruntergeladener App einmalig in *Systemeinstellungen → Datenschutz & Sicherheit*.
+Releases werden nur signiert veröffentlicht (siehe „Signatur“); fehlen die Secrets, schlägt der Release-Schritt fehl.
+
+## Signatur (selbstsigniertes Zertifikat, Eigengebrauch)
+
+Windows-Programm, Installer und Deinstallationsprogramm (Authenticode, SHA-256, mit Zeitstempel) sowie die
+macOS-App und das DMG (`codesign`) werden mit dem Zertifikat **„FotoSortierer (Eigengebrauch)“** signiert
+(RSA 3072, gültig bis 1. Dezember 2036, SHA-1-Fingerabdruck `57A36B4EF39649DF51EF7B2439AB965A9BDABBA5`).
+Der öffentliche Teil liegt unter `packaging/signing/FotoSortierer.cer` und hängt an jedem Release.
+Das Zertifikat ist auf Codesignierung beschränkt und kein CA-Zertifikat (kann keine weiteren Zertifikate ausstellen).
+
+**GitHub-Secrets** (Repository → Settings → Secrets and variables → Actions):
+
+| Secret | Inhalt |
+|---|---|
+| `FOTOSORT_SIGN_PFX` | PFX-Datei (privater Schlüssel + Zertifikat) als Base64-Text |
+| `FOTOSORT_SIGN_PASSWORD` | Passwort der PFX-Datei |
+
+Fehlen sie, baut der Workflow unsigniert (Warnung) und legt kein Release an. Passt das Secret nicht zu
+`FotoSortierer.cer`, bricht der Windows-Build ab.
+
+**Zertifikat einspielen – Windows** (PowerShell als Administrator, im Ordner mit `FotoSortierer.cer`):
+
+```powershell
+Import-Certificate -FilePath .\FotoSortierer.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath .\FotoSortierer.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+```
+
+Prüfen: `Get-AuthenticodeSignature .\FotoSortierer-Setup.exe` → Status `Valid`.
+
+**Zertifikat einspielen – macOS** (Terminal, im Ordner mit `FotoSortierer.cer`):
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain FotoSortierer.cer
+```
+
+Prüfen: `codesign --verify --deep --strict --verbose=2 /Applications/FotoSortierer.app`.
+
+Hinweise: Windows SmartScreen und macOS Gatekeeper bewerten selbstsignierte Pakete anders als gekaufte bzw.
+Apple-Developer-ID-Zertifikate; eine einmalige Rückfrage beim ersten Start kann weiterhin kommen
+(„Trotzdem ausführen“ bzw. *Systemeinstellungen → Datenschutz & Sicherheit*).
+Der private Schlüssel gehört nur in die GitHub-Secrets (und ggf. eine sichere Ablage) – nie ins Repository.
 
 `packaging/fetch_exiftool.py` lädt ExifTool in das Paket. Fehlt ExifTool, arbeitet die App mit einem eingebauten
 Leser (Pillow für JPG/HEIC/PNG/WebP, MP4/MOV-Zeitstempel aus dem `mvhd`-Atom) – RAW-Dateien ohne JPG haben dann

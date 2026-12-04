@@ -1,9 +1,11 @@
 ; Inno Setup – erzeugt FotoSortierer-Setup.exe mit Startmenü-Eintrag und Deinstallation.
 ; Vorher: pyinstaller packaging/FotoSortierer.spec --noconfirm   (erzeugt dist\FotoSortierer\)
 ; Bauen:  iscc packaging\windows\FotoSortierer.iss
+; Signiert: iscc /DSIGNIEREN "/Sfotosign=pwsh -NoProfile -File $q<Pfad>\sign.ps1$q $f" packaging\windows\FotoSortierer.iss
+;           (Installer und Deinstallationsprogramm werden dann mit sign.ps1 signiert)
 
 #define AppName "FotoSortierer"
-#define AppVersion "1.2.0"
+#define AppVersion "1.2.1"
 
 [Setup]
 AppId={{6C1F0E52-4F3B-4C55-9C1E-0B7F3E2A9D41}
@@ -21,6 +23,10 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 WizardStyle=modern
 UninstallDisplayIcon={app}\FotoSortierer.exe
+#ifdef SIGNIEREN
+SignTool=fotosign
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"

@@ -35,6 +35,8 @@ jobs:
   windows:
     needs: test
     runs-on: windows-latest
+    outputs:
+      signiert: ${{ steps.sign.outputs.aktiv }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,6 +56,36 @@ jobs:
           $d = Start-Process -FilePath "dist\FotoSortierer\FotoSortierer.exe" -ArgumentList "diagnose","--ausgabe","$env:RUNNER_TEMP\diagnose.txt" -Wait -PassThru -NoNewWindow
           Get-Content "$env:RUNNER_TEMP\diagnose.txt"
           if ((Test-Path packaging\exiftool) -and $d.ExitCode -ne 0) { throw "ExifTool im Paket nicht gefunden" }
+      # Selbstsigniertes Zertifikat (Eigengebrauch). Fehlen die Secrets, wird unsigniert gebaut.
+      - name: Signierschlüssel bereitstellen
+        id: sign
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.FOTOSORT_SIGN_PFX }}
+          FOTOSORT_SIGN_PASSWORD: ${{ secrets.FOTOSORT_SIGN_PASSWORD }}
+        run: |
+          if (-not $env:PFX_B64 -or -not $env:FOTOSORT_SIGN_PASSWORD) {
+            Write-Host "::warning::Secrets FOTOSORT_SIGN_PFX / FOTOSORT_SIGN_PASSWORD fehlen – Windows-Paket wird NICHT signiert."
+            "aktiv=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $env:FOTOSORT_SIGN_PFX_FILE = Join-Path $env:RUNNER_TEMP "fotosort-sign.pfx"
+          "FOTOSORT_SIGN_PFX_FILE=$env:FOTOSORT_SIGN_PFX_FILE" >> $env:GITHUB_ENV
+          [IO.File]::WriteAllBytes($env:FOTOSORT_SIGN_PFX_FILE, [Convert]::FromBase64String($env:PFX_B64.Trim()))
+          $X = [System.Security.Cryptography.X509Certificates.X509Certificate2]
+          $schluessel = New-Object $X($env:FOTOSORT_SIGN_PFX_FILE, $env:FOTOSORT_SIGN_PASSWORD)
+          $oeffentlich = New-Object $X((Resolve-Path packaging\signing\FotoSortierer.cer).Path)
+          if ($schluessel.Thumbprint -ne $oeffentlich.Thumbprint) {
+            throw "Secret-Zertifikat ($($schluessel.Thumbprint)) passt nicht zu packaging\signing\FotoSortierer.cer ($($oeffentlich.Thumbprint))."
+          }
+          Write-Host "Signiere mit $($schluessel.Subject), Fingerabdruck $($schluessel.Thumbprint), gültig bis $($schluessel.NotAfter)"
+          "aktiv=true" >> $env:GITHUB_OUTPUT
+      - name: Programm signieren
+        if: steps.sign.outputs.aktiv == 'true'
+        shell: pwsh
+        env:
+          FOTOSORT_SIGN_PASSWORD: ${{ secrets.FOTOSORT_SIGN_PASSWORD }}
+        run: pwsh -NoProfile -File packaging\windows\sign.ps1 dist\FotoSortierer\FotoSortierer.exe
       - name: Inno Setup installieren
         shell: pwsh
         run: |
@@ -61,7 +93,36 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
       - name: Installer bauen
         shell: pwsh
-        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\FotoSortierer.iss'
+        env:
+          FOTOSORT_SIGN_PASSWORD: ${{ secrets.FOTOSORT_SIGN_PASSWORD }}
+          SIGNIEREN: ${{ steps.sign.outputs.aktiv }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if ($env:SIGNIEREN -eq 'true') {
+            # Inno Setup signiert Installer und Deinstallationsprogramm über sign.ps1 ($q = Anführungszeichen, $f = Datei).
+            $skript = (Resolve-Path packaging\windows\sign.ps1).Path
+            & $iscc "/DSIGNIEREN" ('/Sfotosign=pwsh -NoProfile -File $q' + $skript + '$q $f') packaging\windows\FotoSortierer.iss
+          } else {
+            & $iscc packaging\windows\FotoSortierer.iss
+          }
+          if ($LASTEXITCODE -ne 0) { throw "ISCC fehlgeschlagen: $LASTEXITCODE" }
+      - name: Signaturen prüfen (wie auf dem eigenen PC nach Einspielen des Zertifikats)
+        if: steps.sign.outputs.aktiv == 'true'
+        shell: pwsh
+        run: |
+          Import-Certificate -FilePath packaging\signing\FotoSortierer.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Import-Certificate -FilePath packaging\signing\FotoSortierer.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          $fehler = $false
+          foreach ($f in @("dist\FotoSortierer\FotoSortierer.exe", "dist\FotoSortierer-Setup.exe")) {
+            $sig = Get-AuthenticodeSignature $f
+            Write-Host "$f : $($sig.Status) – $($sig.SignerCertificate.Subject) – Zeitstempel: $([bool]$sig.TimeStamperCertificate)"
+            if ($sig.Status -ne 'Valid') { $fehler = $true }
+          }
+          if ($fehler) { throw "Signatur nicht gültig." }
+      - name: Signierschlüssel entfernen
+        if: always()
+        shell: pwsh
+        run: if ($env:FOTOSORT_SIGN_PFX_FILE) { Remove-Item -Force -ErrorAction SilentlyContinue $env:FOTOSORT_SIGN_PFX_FILE }
       - uses: actions/upload-artifact@v4
         with:
           name: FotoSortierer-Windows
@@ -71,6 +132,8 @@ jobs:
   macos:
     needs: test
     runs-on: macos-latest   # Apple Silicon
+    outputs:
+      signiert: ${{ steps.sign.outputs.aktiv }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -91,12 +154,52 @@ jobs:
           else
             dist/FotoSortierer.app/Contents/MacOS/FotoSortierer diagnose || true
           fi
+      - name: App signieren
+        id: sign
+        env:
+          PFX_B64: ${{ secrets.FOTOSORT_SIGN_PFX }}
+          PFX_PW: ${{ secrets.FOTOSORT_SIGN_PASSWORD }}
+        run: |
+          if [ -z "$PFX_B64" ] || [ -z "$PFX_PW" ]; then
+            echo "::warning::Secrets FOTOSORT_SIGN_PFX / FOTOSORT_SIGN_PASSWORD fehlen – macOS-Paket wird NICHT signiert."
+            echo "aktiv=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          P12="$RUNNER_TEMP/fotosort-sign.p12"
+          KC="$RUNNER_TEMP/fotosort-sign.keychain-db"
+          KCPW=$(openssl rand -hex 16)
+          printf '%s' "$PFX_B64" | tr -d ' \r\n' | base64 --decode > "$P12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$P12" -k "$KC" -P "$PFX_PW" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$P12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | sed 's/"//g')
+          # Signiert wird mit genau dem Zertifikat aus packaging/signing (SHA-1-Fingerabdruck als Identität).
+          ID=$(openssl x509 -inform der -in packaging/signing/FotoSortierer.cer -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+          echo "FOTOSORT_SIGN_ID=$ID" >> "$GITHUB_ENV"
+          echo "FOTOSORT_SIGN_KC=$KC" >> "$GITHUB_ENV"
+          codesign --force --deep --timestamp=none --keychain "$KC" --sign "$ID" dist/FotoSortierer.app
+          codesign --verify --deep --strict --verbose=2 dist/FotoSortierer.app
+          codesign -dv dist/FotoSortierer.app 2>&1 | grep -E "^(Identifier|Authority|TeamIdentifier)" || true
+          # Startet die signierte App noch?
+          dist/FotoSortierer.app/Contents/MacOS/FotoSortierer analyse "$RUNNER_TEMP/leer"
+          echo "aktiv=true" >> "$GITHUB_OUTPUT"
       - name: DMG bauen
         run: |
           STAGE=$(mktemp -d)
           cp -R dist/FotoSortierer.app "$STAGE/"
           ln -s /Applications "$STAGE/Programme"
           hdiutil create -volname FotoSortierer -srcfolder "$STAGE" -ov -format UDZO dist/FotoSortierer.dmg
+          if [ -n "${FOTOSORT_SIGN_ID:-}" ]; then
+            codesign --force --timestamp=none --keychain "$FOTOSORT_SIGN_KC" --sign "$FOTOSORT_SIGN_ID" dist/FotoSortierer.dmg
+            codesign --verify --verbose=2 dist/FotoSortierer.dmg
+          fi
+      - name: Schlüsselbund entfernen
+        if: always()
+        run: |
+          if [ -n "${FOTOSORT_SIGN_KC:-}" ]; then security delete-keychain "$FOTOSORT_SIGN_KC" || true; fi
       - uses: actions/upload-artifact@v4
         with:
           name: FotoSortierer-macOS
@@ -128,6 +231,11 @@ jobs:
             echo "Release ${{ steps.v.outputs.tag }} existiert bereits – nichts zu tun."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Nur signiert veröffentlichen
+        if: steps.exists.outputs.skip != 'true' && (needs.windows.outputs.signiert != 'true' || needs.macos.outputs.signiert != 'true')
+        run: |
+          echo "::error::Windows signiert: ${{ needs.windows.outputs.signiert }}, macOS signiert: ${{ needs.macos.outputs.signiert }}. Secrets FOTOSORT_SIGN_PFX und FOTOSORT_SIGN_PASSWORD anlegen und den Lauf wiederholen."
+          exit 1
       - uses: actions/download-artifact@v4
         if: steps.exists.outputs.skip != 'true'
         with:
@@ -142,11 +250,12 @@ jobs:
           **Windows:** `FotoSortierer-Setup.exe` herunterladen und ausführen.
           **macOS (Apple Silicon):** `FotoSortierer.dmg` öffnen und die App in „Programme“ ziehen.
 
-          ExifTool ist enthalten. Die Pakete sind nicht signiert: Windows SmartScreen bzw. macOS fragen beim
-          ersten Start einmalig nach („Trotzdem ausführen“ bzw. Systemeinstellungen → Datenschutz & Sicherheit).
+          ExifTool ist enthalten. Beide Pakete sind mit dem selbstsignierten Zertifikat
+          „FotoSortierer (Eigengebrauch)“ signiert (`FotoSortierer.cer`, Einspielen siehe README → „Signatur“).
           TXT
           gh release create "$TAG" \
             artefakte/FotoSortierer-Windows/FotoSortierer-Setup.exe \
             artefakte/FotoSortierer-macOS/FotoSortierer.dmg \
+            packaging/signing/FotoSortierer.cer \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "FotoSortierer ${TAG#v}" --notes-file notes.md
