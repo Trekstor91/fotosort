@@ -68,7 +68,14 @@ Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/
 | Ergebnis | `dist\FotoSortierer-Setup.exe` (Inno Setup, Startmenü, Deinstallation) | `dist/FotoSortierer.dmg` mit `FotoSortierer.app` |
 | Voraussetzung | Python 3.12, Inno Setup 6 | Python 3.12 |
 
-Alternativ baut der GitHub-Actions-Workflow `.github/workflows/build.yml` beide Pakete (manuell starten oder Tag `v*`).
+Der GitHub-Actions-Workflow `.github/workflows/build.yml` baut beide Pakete bei jedem Pull Request und jedem
+Push auf `main` (die Pakete liegen dann unter „Artifacts“ des Laufs).
+
+**Releases laufen automatisch:** Nach einem erfolgreichen Build auf `main` legt der Workflow das Release
+`v<APP_VERSION>` an (Version aus `fotosortierer/config.py`) und hängt `FotoSortierer-Setup.exe` und
+`FotoSortierer.dmg` an. Gibt es das Release zu dieser Version schon, passiert nichts. Für eine neue Version
+`APP_VERSION` in `fotosortierer/config.py` **und** `version` in `pyproject.toml` erhöhen – der Test-Job prüft,
+dass beide übereinstimmen.
 Es wird nicht signiert (Eigengebrauch): Windows SmartScreen warnt beim ersten Start einmalig → „Trotzdem ausführen“;
 macOS fragt bei heruntergeladener App einmalig in *Systemeinstellungen → Datenschutz & Sicherheit*.
 
