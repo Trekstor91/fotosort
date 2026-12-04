@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from . import classify as cls
 from .calibration import Profiles
-from .config import DIR_APP, DIR_PHOTOS, DIR_REJECTED, MONTH_NAMES, Settings, Thresholds
+from .config import DIR_APP, DIR_PHOTOS, DIR_REJECTED, IMAGE_EXT, MONTH_NAMES, Settings, Thresholds
 from .fileops import Mover, NameReservations
 from .metadata import Meta, MetadataReader
 from .quality import REASON_LABEL, analyze_worker, judge
@@ -21,7 +21,12 @@ from .similarity import Candidate, Group, find_groups
 from .store import Cache, Journal, file_key
 
 MIN_PHOTOS_FOR_CALIBRATION = 15
-REVIEW_KINDS = ("photo", "screenshot")   # „Fotos sichten“: alle Bilder, keine Videos
+REVIEW_KINDS = ("photo", "screenshot")   # „Fotos sichten“: alle Bilder, keine Videos …
+
+
+def is_review_image(u: Unit) -> bool:
+    """… auch unbekannte Bilder (z. B. ohne Kameradaten und Datum)."""
+    return u.kind in REVIEW_KINDS or (u.kind == "unknown" and u.primary.suffix.lower() in IMAGE_EXT)
 
 
 class Cancelled(Exception):
@@ -165,7 +170,8 @@ class Session:
     def _workers(self) -> int:
         return self.settings.workers or max(1, (os.cpu_count() or 2) - 1)
 
-    def _load_units(self, units: list[Unit], need_img_for: Callable[[Unit], bool]) -> None:
+    def _load_units(self, units: list[Unit], need_img_for: Callable[[Unit], bool],
+                    sha_for_unknown: Callable[[Unit], bool] = lambda u: False) -> None:
         """Metadaten, Prüfsummen und Bildwerte (aus Cache oder neu berechnet)."""
         # Metadaten
         missing: list[Path] = []
@@ -196,7 +202,7 @@ class Session:
         # Prüfsummen + Bildanalyse
         jobs = []
         for u in units:
-            if u.kind == "unknown":
+            if u.kind == "unknown" and not sha_for_unknown(u):
                 continue
             need_img = need_img_for(u)
             need_sha = False
@@ -521,16 +527,16 @@ class Session:
     # ------------------------------------------------------------------ Fotos sichten (von Hand)
 
     def review_entries(self, include_reviewed: bool = False) -> list[PlanEntry]:
-        """Fotos und Screenshots zum Sichten, nach Aufnahmedatum sortiert.
+        """Alle Bilder zum Sichten (Fotos, Screenshots, unbekannte Bilder), nach Aufnahmedatum sortiert.
 
         Direkt im gewählten Ordner (auch in bereits sortierten Unterordnern, nicht in _Aussortiert).
         Bereits gesichtete Fotos fallen heraus, außer include_reviewed=True.
         """
         units = scan(self.root, self.settings.include_subfolders,
                      skip_app_dirs={DIR_REJECTED, DIR_APP}).units
-        self._load_units(units, lambda u: False)
+        self._load_units(units, lambda u: False, sha_for_unknown=is_review_image)
         done = {} if include_reviewed else self.journal.reviewed()
-        units = [u for u in units if u.kind in REVIEW_KINDS and not (u.sha and u.sha in done)]
+        units = [u for u in units if is_review_image(u) and not (u.sha and u.sha in done)]
         units.sort(key=lambda u: (u.date is None, u.date or 0, str(u.primary)))
         return [PlanEntry(u, "stay", location=list(u.files)) for u in units]
 

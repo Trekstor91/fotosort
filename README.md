@@ -62,8 +62,8 @@ Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/
   Ähnlichkeit wählbar („fast identisch“ / „sehr ähnlich“ / „ähnlich“, pHash-Abstand 4 / 8 / 12), auch während
   der Auswahl. Schnellwahl „Alle behalten“ / „Nur Vorschlag“, Vergleichsansicht mit ← → durch die Gruppe,
   Tasten 1–9 für die Haken.
-- **Fotos sichten** (von Hand): „Fotos sichten“ auf der Startseite zeigt jedes Foto (auch Screenshots, keine Videos)
-  im gewählten Ordner einzeln und groß, nach Aufnahmedatum sortiert – ohne Sortieren und Qualitätsprüfung.
+- **Fotos sichten** (von Hand): „Fotos sichten“ auf der Startseite zeigt jedes Bild (Fotos, Screenshots und auch unbekannte Bilder, z. B. ohne Kameradaten oder Datum; keine Videos)
+  im gewählten Ordner einzeln und groß, nach Aufnahmedatum sortiert (Bilder ohne Datum am Ende) – ohne Sortieren und Qualitätsprüfung.
   Tasten: **1** oder **→** = *Behalten* (bleibt, wo es ist), **2** oder **Entf** = *Aussortieren* (sofort nach
   `_Aussortiert`), **Rücktaste** oder **←** = voriges Foto (Entscheidung lässt sich dort ändern, Aussortiertes wird
   zurückgeholt), **Z** = Großansicht, **Enter** nach dem letzten Foto = Bericht. Das nächste Foto erscheint sofort
