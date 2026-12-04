@@ -133,8 +133,10 @@ def is_locked(path: Path, st: os.stat_result) -> bool:
 # ------------------------------------------------------------------ Einsammeln
 
 def iter_files(root: Path, include_subfolders: bool, skipped: list[Skipped],
-               skip_app_dirs: bool = True):
+               skip_app_dirs=True):
+    """skip_app_dirs: True = alle App-Ordner im Wurzelordner auslassen, oder eine Menge von Ordnernamen."""
     root = root.resolve()
+    skip_names = APP_OWNED_DIRS if skip_app_dirs is True else set(skip_app_dirs or ())
     for dirpath, dirnames, filenames in os.walk(root):
         dp = Path(dirpath)
         keep = []
@@ -145,7 +147,7 @@ def iter_files(root: Path, include_subfolders: bool, skipped: list[Skipped],
             if d.lower().endswith(".photoslibrary"):
                 skipped.append(Skipped(full, "Fotos-Mediathek – wird nicht angefasst"))
                 continue
-            if skip_app_dirs and dp == root and d in APP_OWNED_DIRS:
+            if dp == root and d in skip_names:
                 continue  # bereits sortierte Ordner der App
             if full.is_symlink():
                 continue
@@ -210,7 +212,7 @@ def group_units(paths: list[Path]) -> list[Unit]:
     return units
 
 
-def scan(root: Path, include_subfolders: bool = True, skip_app_dirs: bool = True) -> ScanResult:
+def scan(root: Path, include_subfolders: bool = True, skip_app_dirs=True) -> ScanResult:
     root = root.resolve()
     skipped: list[Skipped] = []
     if root.name.lower().endswith(".photoslibrary") or any(

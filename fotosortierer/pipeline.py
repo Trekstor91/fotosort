@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from . import classify as cls
 from .calibration import Profiles
-from .config import DIR_PHOTOS, DIR_REJECTED, MONTH_NAMES, Settings, Thresholds
+from .config import DIR_APP, DIR_PHOTOS, DIR_REJECTED, MONTH_NAMES, Settings, Thresholds
 from .fileops import Mover, NameReservations
 from .metadata import Meta, MetadataReader
 from .quality import REASON_LABEL, analyze_worker, judge
@@ -153,6 +153,7 @@ class Session:
         self.plan: Optional[Plan] = None
         self.run_id: Optional[int] = None
         self.errors: list[str] = []
+        self._similar_cands: list[Candidate] = []
 
     def close(self):
         self.cache.close()
@@ -455,18 +456,26 @@ class Session:
 
     # ------------------------------------------------------------------ Ähnliche Bilder
 
-    def similar_groups(self) -> list[Group]:
-        """Gruppen ähnlicher Fotos. Bei aktivem Sortieren im Ordner „Fotos“, sonst im Wurzelordner."""
-        if self.settings.phase_classify:
+    def similar_groups(self, standalone: bool = False) -> list[Group]:
+        """Gruppen ähnlicher Fotos.
+
+        standalone=True: nur diese Funktion, direkt im gewählten Ordner (auch in bereits sortierten
+        Unterordnern, nicht in _Aussortiert). Sonst bei aktivem Sortieren im Ordner „Fotos“, ohne Sortieren
+        im Wurzelordner.
+        """
+        if standalone:
+            units = scan(self.root, self.settings.include_subfolders,
+                         skip_app_dirs={DIR_REJECTED, DIR_APP}).units
+        elif self.settings.phase_classify:
             base = self.root / DIR_PHOTOS
             if not base.exists():
+                self._similar_cands = []
                 return []
             units = scan(base, include_subfolders=True, skip_app_dirs=False).units
         else:
             units = scan(self.root, self.settings.include_subfolders).units
         self._load_units(units, lambda u: u.kind == "photo")
         photos = [u for u in units if u.kind == "photo" and u.metrics and u.metrics.get("phash")]
-        seen = self.journal.similar_seen()
         cands = []
         for u in photos:
             w, h = u.meta.width, u.meta.height
@@ -474,7 +483,19 @@ class Session:
                 id=u.id, day=u.date.date() if u.date else None, phash=int(u.metrics["phash"], 16),
                 sharp=u.metrics["sharp"], pixels=(w * h) if w and h else 0, metrics=u.metrics,
                 order=u.date.isoformat() if u.date else "", payload=u))
-        groups = find_groups(cands, self.settings.similar_threshold)
+        self._similar_cands = cands
+        return self.regroup_similar(self.settings.similar_threshold)
+
+    def regroup_similar(self, threshold: int) -> list[Group]:
+        """Gruppen mit anderem Schwellwert neu bilden – ohne erneutes Einlesen.
+
+        Bereits nach _Aussortiert verschobene Fotos fallen heraus; vollständig entschiedene Gruppen kommen
+        nicht wieder.
+        """
+        self.settings.similar_threshold = threshold
+        seen = self.journal.similar_seen()
+        cands = [c for c in self._similar_cands if c.payload.primary.exists()]
+        groups = find_groups(cands, threshold)
         return [g for g in groups if not all(c.payload.sha in seen for c in g.members)]
 
     def apply_similar(self, group: Group, keep_ids: set[str]) -> int:

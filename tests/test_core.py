@@ -5,7 +5,7 @@ import pytest
 
 from fotosortierer.calibration import Profiles, agreement, fit, select_samples
 from fotosortierer.classify import classify
-from fotosortierer.config import Settings, Thresholds
+from fotosortierer.config import SIMILAR_LEVELS, Settings, Thresholds, similar_level_index
 from fotosortierer.fileops import NameReservations, safe_move
 from fotosortierer.metadata import Meta, date_from_filename, mp4_creation_time, parse_exif_date
 from fotosortierer.pipeline import Session
@@ -240,3 +240,33 @@ def test_sensitivity_direction():
     assert strict.dark_mean > base.dark_mean > lenient.dark_mean
     assert strict.blur_sharp > base.blur_sharp > lenient.blur_sharp
     assert strict.bright_mean < base.bright_mean < lenient.bright_mean
+
+
+def test_similar_standalone_and_regroup(sample_dir):
+    """Nur „Ähnliche Bilder“: ohne Sortieren direkt im Ordner, Ähnlichkeit nachträglich änderbar."""
+    before = tree(sample_dir)
+    s = Session(sample_dir, Settings(workers=1))
+    groups = s.similar_groups(standalone=True)
+    assert tree(sample_dir) == before, "Suchen allein darf nichts verschieben"
+    names = [{c.payload.primary.name for c in g.members} for g in groups]
+    assert {"IMG_0001.JPG", "IMG_0002.JPG"} in names
+    # strengste Stufe findet nicht mehr als die großzügigste
+    strict = s.regroup_similar(SIMILAR_LEVELS[0][1])
+    loose = s.regroup_similar(SIMILAR_LEVELS[-1][1])
+    assert sum(len(g.members) for g in strict) <= sum(len(g.members) for g in loose)
+    assert s.settings.similar_threshold == SIMILAR_LEVELS[-1][1]
+    g = next(g for g in s.regroup_similar(8)
+             if {"IMG_0001.JPG", "IMG_0002.JPG"} <= {c.payload.primary.name for c in g.members})
+    s.apply_similar(g, {g.best})
+    assert any(p.startswith("_Aussortiert/IMG_000") for p in tree(sample_dir))
+    # Verschobenes und Entschiedenes taucht beim Neu-Gruppieren nicht wieder auf
+    for g2 in s.regroup_similar(SIMILAR_LEVELS[-1][1]):
+        assert all(c.payload.primary.exists() for c in g2.members)
+        assert {c.id for c in g2.members} != {c.id for c in g.members}
+    count, errs = s.undo_run()
+    assert not errs and tree(sample_dir) == before
+    s.close()
+
+
+def test_similar_level_index():
+    assert [similar_level_index(t) for t in (0, 4, 7, 8, 10, 12, 30)] == [0, 0, 1, 1, 1, 2, 2]
