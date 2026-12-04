@@ -2,9 +2,14 @@ name: Build
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
-  release:
-    types: [published]
+
+# Ein Release pro Version: neue Läufe auf main warten, statt sich gegenseitig zu überholen.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -20,6 +25,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl libegl1 libgl1
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
+      - name: Versionsnummern stimmen überein
+        run: |
+          app=$(python -c "from fotosortierer.config import APP_VERSION; print(APP_VERSION)")
+          proj=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          echo "config.py: $app  pyproject.toml: $proj"
+          test "$app" = "$proj"
 
   windows:
     needs: test
@@ -92,22 +103,50 @@ jobs:
           path: dist/FotoSortierer.dmg
           if-no-files-found: error
 
-  release-assets:
-    if: github.event_name == 'release'
+  release:
+    # Läuft nach jedem erfolgreichen Build auf main. Gibt es das Release zur Version aus
+    # fotosortierer/config.py (APP_VERSION) schon, passiert nichts – neue Version = Nummer erhöhen.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artefakte
-      - name: Installer an das Release hängen
+      - uses: actions/checkout@v4
+      - name: Version lesen
+        id: v
+        run: |
+          ver=$(python3 -c "import re; print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('fotosortierer/config.py').read()).group(1))")
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          echo "Version: $ver"
+      - name: Schon veröffentlicht?
+        id: exists
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload "$TAG" \
+          if gh release view "${{ steps.v.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${{ steps.v.outputs.tag }} existiert bereits – nichts zu tun."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.exists.outputs.skip != 'true'
+        with:
+          path: artefakte
+      - name: Release anlegen und Installer anhängen
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          cat > notes.md <<'TXT'
+          **Windows:** `FotoSortierer-Setup.exe` herunterladen und ausführen.
+          **macOS (Apple Silicon):** `FotoSortierer.dmg` öffnen und die App in „Programme“ ziehen.
+
+          ExifTool ist enthalten. Die Pakete sind nicht signiert: Windows SmartScreen bzw. macOS fragen beim
+          ersten Start einmalig nach („Trotzdem ausführen“ bzw. Systemeinstellungen → Datenschutz & Sicherheit).
+          TXT
+          gh release create "$TAG" \
             artefakte/FotoSortierer-Windows/FotoSortierer-Setup.exe \
             artefakte/FotoSortierer-macOS/FotoSortierer.dmg \
-            --repo "$GITHUB_REPOSITORY" --clobber
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "FotoSortierer ${TAG#v}" --notes-file notes.md
