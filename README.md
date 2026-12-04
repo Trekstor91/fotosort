@@ -55,10 +55,17 @@ Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/
   Schritte werden freigeschaltet, sobald sie erreichbar sind.
 - Einstellungskarten mit Ein/Aus-Schaltern, InfoBars für Hinweise, Ledger-Zeilen für Zahlen,
   Bildraster mit Prüfleiste für Qualitätsprüfung und ähnliche Bilder.
+- **Ähnliche Bilder** auch einzeln: „Nur ähnliche Bilder suchen“ auf der Startseite findet fast gleiche Fotos
+  (gleicher Aufnahmetag) direkt im gewählten Ordner – ohne Sortieren und Qualitätsprüfung. Pro Gruppe ist das
+  schärfste Bild vorausgewählt; Haken = behalten, der Rest geht nach `_Aussortiert` (nichts wird gelöscht).
+  Ähnlichkeit wählbar („fast identisch“ / „sehr ähnlich“ / „ähnlich“, pHash-Abstand 4 / 8 / 12), auch während
+  der Auswahl. Schnellwahl „Alle behalten“ / „Nur Vorschlag“, Vergleichsansicht mit ← → durch die Gruppe,
+  Tasten 1–9 für die Haken.
 - Segoe UI Variable und Segoe Fluent Icons unter Windows; auf dem Mac Systemschrift und eigene Strichsymbole.
 - Hell/dunkel folgt dem System, Akzentfarbe vom System, im Windows-Kontrastmodus Systemfarben.
   Erzwingen zum Testen: Umgebungsvariable `FOTOSORTIERER_THEME=dark` bzw. `light`.
-- Mica-Hintergrund unter Windows 11 über die DWM-Schnittstelle (**ungetestet**, Rückfall auf einfarbige Fläche).
+- Einfarbiger, deckender Fensterhintergrund (Mica-Ersatzfarben). Echtes Mica unter Windows 11 nur experimentell mit
+  `FOTOSORTIERER_MICA=1` – das durchsichtige Fenster führte dazu, dass sich Seiten beim Wechseln überlagerten.
 
 ## Installer bauen
 

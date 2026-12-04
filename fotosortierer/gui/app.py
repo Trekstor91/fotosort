@@ -73,6 +73,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(w)
 
         self.start.start_requested.connect(self.begin)
+        self.start.similar_only_requested.connect(self.begin_similar_only)
         self.progress.pause_toggled.connect(lambda on: self.control.pause() if on else self.control.resume())
         self.progress.cancel_requested.connect(self._cancel)
         self.preview.back_requested.connect(self._to_start)
@@ -83,6 +84,7 @@ class MainWindow(QMainWindow):
         self.quality.next_requested.connect(self._after_quality)
         self.similar.apply_requested.connect(self._apply_similar)
         self.similar.finish_requested.connect(self._show_report)
+        self.similar.threshold_changed.connect(self._regroup_similar)
         self.report.undo_requested.connect(self._undo)
         self.report.open_folder_requested.connect(
             lambda: self.session and QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.root))))
@@ -164,9 +166,8 @@ class MainWindow(QMainWindow):
         return wrapped
 
     # ------------------------------------------------------------------ Ablauf
-    def begin(self, folder: Path):
-        self._reset_steps()
-        s = self._new_session(folder)
+    def _resolve_interrupted(self, s: Session) -> bool:
+        """Nicht abgeschlossene Läufe klären. True = weitermachen."""
         for r in s.journal.interrupted_runs():
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
@@ -186,11 +187,38 @@ class MainWindow(QMainWindow):
                           lambda res: (QMessageBox.information(
                               self, APP_NAME, f"{res[0]} Dateien zurückverschoben."), self._to_start()),
                           step="start")
-                return
+                return False
             else:
-                return
+                return False
+        return True
+
+    def begin(self, folder: Path):
+        self._reset_steps()
+        s = self._new_session(folder)
+        if not self._resolve_interrupted(s):
+            return
         self._run("Analyse", self._with_progress(lambda: (s.analyze(), s.cameras_needing_calibration())[1]),
                   self._analysis_done, note="Es wird noch nichts verschoben.", step="start")
+
+    def begin_similar_only(self, folder: Path):
+        """Nur „Ähnliche Bilder“: ohne Sortieren und Qualitätsprüfung direkt im gewählten Ordner."""
+        self._reset_steps()
+        s = self._new_session(folder)
+        if not self._resolve_interrupted(s):
+            return
+
+        def done(groups):
+            if not groups:
+                QMessageBox.information(
+                    self, APP_NAME,
+                    "Keine ähnlichen Bilder gefunden.\n\nVerglichen werden nur Fotos vom selben Aufnahmetag. "
+                    "Unter „Optionen“ kannst du eine großzügigere Ähnlichkeit wählen.")
+                return self._to_start()
+            self._show_similar(groups)
+
+        self._run("Ähnliche Bilder suchen",
+                  self._with_progress(lambda: s.similar_groups(standalone=True)), done,
+                  note="Es wird noch nichts verschoben – du entscheidest pro Gruppe.", step="similar")
 
     def _analysis_done(self, need: list[str]):
         s = self.session
@@ -270,13 +298,32 @@ class MainWindow(QMainWindow):
         def done(groups):
             if not groups:
                 return self._show_report()
-            self.nav.set_enabled("similar", True)
-            self.similar.set_groups(groups)
-            self.show_page("similar")
-            self.similar.setFocus()
+            self._show_similar(groups)
 
         self._run("Ähnliche Bilder suchen", self._with_progress(s.similar_groups), done,
                   on_cancel=self._show_report, step="similar")
+
+    def _show_similar(self, groups):
+        self.nav.set_enabled("similar", True)
+        self.nav.set_enabled("report", True)
+        self.similar.set_threshold(self.session.settings.similar_threshold)
+        self.similar.set_groups(groups)
+        self.show_page("similar")
+        self.similar.setFocus()
+
+    def _regroup_similar(self, threshold: int):
+        if not self.session:
+            return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            groups = self.session.regroup_similar(threshold)
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        self.settings.similar_threshold = threshold
+        self.settings.save()
+        self.start.set_similar_threshold(threshold)
+        self.similar.set_groups(groups, f"Gruppen neu gebildet: {len(groups)}. Bereits übernommene Gruppen "
+                                        f"bleiben erledigt, übersprungene sind wieder offen.")
 
     def _apply_similar(self, group, keep: set):
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)

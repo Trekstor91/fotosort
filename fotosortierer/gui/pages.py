@@ -5,18 +5,19 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QKeyEvent, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QGuiApplication, QIcon, QKeyEvent, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
-from ..config import SENSITIVITIES, Settings
+from ..config import SENSITIVITIES, SIMILAR_LEVELS, Settings, similar_level_index
 from ..pipeline import Plan, PlanEntry, month_label
 from ..quality import REASON_LABEL
 from ..scanner import detect_cloud_folder
 from ..similarity import Group
-from .common import ImageViewer, ThumbLoader, fmt_eta
+from .common import ImageViewer, ThumbLoader, ZoomView, fmt_eta
 from .widgets import (CommandFooter, Expander, IconLabel, InfoBar, Ledger, PageHeader, SelectorBar, SettingsCard,
                       SettingsGroup, ToggleSwitch, accent_button, divider, icon_button, label)
 
@@ -78,14 +79,18 @@ def _list_label(lines: list[str], limit: int = 300) -> QLabel:
 def _clear(layout):
     while layout.count():
         it = layout.takeAt(0)
-        if it.widget():
-            it.widget().deleteLater()
+        w = it.widget()
+        if w:
+            w.hide()            # sofort unsichtbar – deleteLater greift erst später
+            w.setParent(None)
+            w.deleteLater()
 
 
 # =========================================================================== Ordner (Start)
 
 class StartPage(Page):
     start_requested = Signal(Path)
+    similar_only_requested = Signal(Path)
 
     def __init__(self, settings: Settings):
         super().__init__("Ordner aufräumen",
@@ -139,11 +144,21 @@ class StartPage(Page):
                            "Aus: Änderungsdatum der Datei verwenden (im Bericht als unsicher markiert)", self.t_nodate))
         g.add(SettingsCard("tune", "Empfindlichkeit der Qualitätsprüfung",
                            "Verschiebt die kalibrierten Grenzwerte", self.sens))
+        self.sim_level = QComboBox()
+        self.sim_level.addItems([name for name, _ in SIMILAR_LEVELS])
+        self.sim_level.setMinimumWidth(130)
+        g.add(SettingsCard("similar", "Ähnlichkeit für „Ähnliche Bilder“",
+                           "Wie gleich Fotos sein müssen, um eine Gruppe zu bilden. Auch später auf der Seite "
+                           "„Ähnliche Bilder“ änderbar.", self.sim_level))
         self.body.addWidget(g)
         self.body.addStretch(1)
 
         self.info = label("", "caption", secondary=True)
         self.footer.add_left(self.info)
+        self.similar_btn = self.footer.add_right(icon_button("Nur ähnliche Bilder suchen", "similar"))
+        self.similar_btn.setToolTip("Ohne Sortieren und Qualitätsprüfung: fast gleiche Fotos im Ordner finden "
+                                    "und auswählen, welche bleiben")
+        self.similar_btn.clicked.connect(self._start_similar)
         self.start_btn = self.footer.add_right(accent_button("Analyse starten"))
         self.start_btn.clicked.connect(self._start)
         self.load_settings()
@@ -156,6 +171,7 @@ class StartPage(Page):
         self.t_sub.setChecked(s.include_subfolders)
         self.t_nodate.setChecked(s.uncertain_to_no_date)
         self.sens.setCurrentText(s.sensitivity)
+        self.set_similar_threshold(s.similar_threshold)
         last = s.extra.get("last_folder")
         if last and Path(last).is_dir() and not self.path_edit.text():
             self.path_edit.setText(last)
@@ -169,8 +185,12 @@ class StartPage(Page):
         s.include_subfolders = self.t_sub.isChecked()
         s.uncertain_to_no_date = self.t_nodate.isChecked()
         s.sensitivity = self.sens.currentText()
+        s.similar_threshold = SIMILAR_LEVELS[self.sim_level.currentIndex()][1]
         s.extra["last_folder"] = self.path_edit.text()
         s.save()
+
+    def set_similar_threshold(self, threshold: int):
+        self.sim_level.setCurrentIndex(similar_level_index(threshold))
 
     def folder(self) -> Optional[Path]:
         t = self.path_edit.text().strip()
@@ -185,6 +205,7 @@ class StartPage(Page):
         p = self.folder()
         ok = bool(p and p.is_dir())
         self.start_btn.setEnabled(ok)
+        self.similar_btn.setEnabled(ok)
         self.cloud.hide()
         self.info.setText("" if ok else ("Dieser Ordner existiert nicht." if p else "Bitte einen Ordner wählen."))
         if not ok:
@@ -194,6 +215,7 @@ class StartPage(Page):
                            "Sie wird nicht angefasst, weil Änderungen darin die Mediathek beschädigen würden. "
                            "Fotos zuerst exportieren: Fotos-App → Exportieren → Unveränderte Originale exportieren.")
             self.start_btn.setEnabled(False)
+            self.similar_btn.setEnabled(False)
             return
         cloud = detect_cloud_folder(p)
         if cloud:
@@ -207,6 +229,12 @@ class StartPage(Page):
         if p and p.is_dir():
             self.store_settings()
             self.start_requested.emit(p)
+
+    def _start_similar(self):
+        p = self.folder()
+        if p and p.is_dir():
+            self.store_settings()
+            self.similar_only_requested.emit(p)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -601,48 +629,92 @@ def _set_icon(item: QListWidgetItem, pm: QPixmap):
 
 # =========================================================================== Ähnliche Bilder
 
+TILE_FIT_MIN, TILE_MIN, TILE_MAX = 140, 200, 460   # FIT_MIN: kleiner nur, wenn dann alles passt
+
+
+def _cand_info(cand) -> str:
+    u = cand.payload
+    w, h = u.meta.width, u.meta.height
+    parts = [f"Schärfe {cand.sharp:.0f}"]
+    if w and h:
+        parts.append(f"{w}×{h}")
+    if u.date:
+        parts.append(u.date.strftime("%H:%M:%S"))
+    return " · ".join(parts)
+
+
 class Tile(QFrame):
     clicked = Signal(object)
     open_requested = Signal(object)
 
-    def __init__(self, cand, best: bool, thumbs: ThumbLoader):
+    def __init__(self, cand, best: bool, number: int, thumbs: ThumbLoader):
         super().__init__()
         self.cand = cand
         self.setObjectName("CardRow")
-        self.setFixedWidth(300)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._pm_orig = QPixmap()
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 8, 8, 10)
         v.setSpacing(6)
         self.img = QLabel("…")
         self.img.setObjectName("ImageWell")
-        self.img.setFixedSize(282, 220)
         self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(self.img)
         u = cand.payload
-        self.check = QCheckBox(u.primary.name)
+        self.check = QCheckBox(f"{number}  {u.primary.name}" if number <= 9 else u.primary.name)
+        self.check.setToolTip("Haken = behalten. Ohne Haken geht das Bild nach _Aussortiert."
+                              + (f" Taste {number}" if number <= 9 else ""))
         self.check.setChecked(best)
         self.check.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         v.addWidget(self.check)
+        self.state = label("", "caption")
+        v.addWidget(self.state)
         if best:
             row = QHBoxLayout()
             row.addWidget(IconLabel("success", 12, "accent_text"))
-            row.addWidget(label("Vorschlag: schärfstes Bild", "caption"), 1)
+            row.addWidget(label("Vorschlag: schärfstes Bild", "caption", wrap=True), 1)
             v.addLayout(row)
-        w, h = u.meta.width, u.meta.height
-        when = u.date.strftime("%H:%M:%S") if u.date else ""
-        v.addWidget(label(f"Schärfe {cand.sharp:.0f} · {w}×{h} · {when}", "caption", secondary=True))
+        info = label(_cand_info(cand), "caption", secondary=True, wrap=True)
+        v.addWidget(info)
+        folder = label(u.primary.parent.name, "caption", tertiary=True)
+        folder.setToolTip(str(u.primary.parent))
+        v.addWidget(folder)
+        self.check.toggled.connect(lambda _on: self._update_state())
+        self.set_width(300)
         thumbs.request(u.primary, 600, self._pm)
         self.set_focus(False)
+        self._update_state()
+
+    def set_width(self, w: int):
+        self.setFixedWidth(w)
+        iw = w - 18
+        self.img.setFixedSize(iw, int(iw * 0.75))
+        self._scale()
+        lay = self.layout()
+        h = lay.heightForWidth(w) if lay.hasHeightForWidth() else -1
+        self.setFixedHeight(h if h > 0 else lay.sizeHint().height())
+
+    def _scale(self):
+        if not self._pm_orig.isNull():
+            self.img.setPixmap(self._pm_orig.scaled(self.img.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                    Qt.TransformationMode.SmoothTransformation))
 
     def _pm(self, pm: QPixmap):
         try:
             if not pm.isNull():
-                self.img.setPixmap(pm.scaled(self.img.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                             Qt.TransformationMode.SmoothTransformation))
+                self._pm_orig = pm
+                self._scale()
             else:
                 self.img.setText("keine Vorschau")
         except RuntimeError:
             pass
+
+    def _update_state(self):
+        from .theme import tokens
+        t = tokens()
+        keep = self.check.isChecked()
+        self.state.setText("Bleibt" if keep else "→ _Aussortiert")
+        self.state.setStyleSheet(f"color: {t.success_icon if keep else t.critical_icon};")
 
     def set_focus(self, on: bool):
         from .theme import tokens
@@ -657,56 +729,168 @@ class Tile(QFrame):
         self.open_requested.emit(self)
 
 
+class CompareViewer(QDialog):
+    """Großansicht einer Gruppe: mit ← → durch die Bilder blättern, Leertaste = behalten an/aus."""
+
+    def __init__(self, tiles: list[Tile], index: int, exiftool, editable: bool, parent=None):
+        super().__init__(parent)
+        self.tiles, self.i, self.exiftool, self.editable = tiles, index, exiftool, editable
+        self._cache: dict[int, QPixmap] = {}
+        self.resize(1200, 860)
+        lay = QVBoxLayout(self)
+        self.view = ZoomView()
+        self.view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        lay.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        self.b_prev = icon_button("Vorheriges", "back")
+        self.b_prev.clicked.connect(lambda: self._go(-1))
+        row.addWidget(self.b_prev)
+        self.b_next = icon_button("Nächstes", "next")
+        self.b_next.clicked.connect(lambda: self._go(1))
+        row.addWidget(self.b_next)
+        self.keep = QCheckBox("Behalten")
+        self.keep.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.keep.setEnabled(editable)
+        self.keep.toggled.connect(self._keep_toggled)
+        row.addWidget(self.keep)
+        self.info = label("", "body", secondary=True)
+        row.addWidget(self.info, 1)
+        row.addWidget(label("← → blättern · Leertaste behalten · Mausrad zoomen", "caption", secondary=True))
+        for text, fn in (("Einpassen", self.view.fit), ("100 %", self.view.actual), ("Schließen", self.accept)):
+            b = QPushButton(text)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        lay.addLayout(row)
+        self._show()
+
+    def _show(self):
+        t = self.tiles[self.i]
+        u = t.cand.payload
+        self.setWindowTitle(f"{u.primary.name} – Bild {self.i + 1} von {len(self.tiles)}")
+        self.keep.blockSignals(True)
+        self.keep.setChecked(t.check.isChecked())
+        self.keep.blockSignals(False)
+        self.info.setText(_cand_info(t.cand))
+        self.b_prev.setEnabled(self.i > 0)
+        self.b_next.setEnabled(self.i < len(self.tiles) - 1)
+        pm = self._cache.get(self.i)
+        if pm is None:
+            from ..quality import load_image
+            from .common import pil_to_qimage
+            pm = QPixmap()
+            QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                im = load_image(u.primary, self.exiftool, edge=4096)
+                if im is not None:
+                    pm = QPixmap.fromImage(pil_to_qimage(im))
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                QGuiApplication.restoreOverrideCursor()
+            self._cache[self.i] = pm
+        if pm.isNull():
+            self.info.setText(self.info.text() + "  (Bild konnte nicht geladen werden)")
+        self.view.set_pixmap(pm)
+
+    def _go(self, step: int):
+        j = self.i + step
+        if 0 <= j < len(self.tiles):
+            self.i = j
+            self._show()
+
+    def _keep_toggled(self, on: bool):
+        self.tiles[self.i].check.setChecked(on)
+
+    def keyPressEvent(self, e: QKeyEvent):
+        k = e.key()
+        if k == Qt.Key.Key_Right:
+            self._go(1)
+        elif k == Qt.Key.Key_Left:
+            self._go(-1)
+        elif k == Qt.Key.Key_Space and self.editable:
+            self.keep.toggle()
+        else:
+            super().keyPressEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.view.fit()
+
+
 class SimilarPage(Page):
     apply_requested = Signal(object, set)    # Group, keep_ids
     finish_requested = Signal()
+    threshold_changed = Signal(int)
 
     def __init__(self, thumbs: ThumbLoader):
         super().__init__("Ähnliche Bilder",
-                         "Pro Gruppe ist das vermutlich beste Bild vorausgewählt. Nicht gewählte Bilder gehen nach "
-                         "_Aussortiert.", scroll=False)
+                         "Haken = behalten. Pro Gruppe ist das vermutlich beste Bild vorausgewählt; Bilder ohne "
+                         "Haken gehen nach _Aussortiert (nichts wird gelöscht).", scroll=False)
         self.thumbs = thumbs
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.msg = self.add_infobar(InfoBar())
 
         cmd = QHBoxLayout()
         cmd.setSpacing(4)
-        self.b_apply = icon_button("Auswahl übernehmen", "check", subtle=True)
-        self.b_apply.setToolTip("Enter")
+        self.b_apply = icon_button("Übernehmen", "check", subtle=True)
+        self.b_apply.setToolTip("Enter – Auswahl übernehmen: Bilder ohne Haken nach _Aussortiert")
         self.b_apply.clicked.connect(self.apply_current)
+        self.b_all = icon_button("Alle behalten", "success", subtle=True)
+        self.b_all.setToolTip("A – alle Bilder dieser Gruppe anhaken")
+        self.b_all.clicked.connect(lambda: self._set_all(True))
+        self.b_best = icon_button("Nur Vorschlag", "photo", subtle=True)
+        self.b_best.setToolTip("V – nur das vorgeschlagene Bild behalten")
+        self.b_best.clicked.connect(self._only_best)
         self.b_skip = icon_button("Überspringen", "skip", subtle=True)
-        self.b_skip.setToolTip("S")
+        self.b_skip.setToolTip("S – nichts ändern, Gruppe kommt beim nächsten Lauf wieder")
         self.b_skip.clicked.connect(self.skip_current)
-        self.b_zoom = icon_button("Großansicht", "zoom", subtle=True)
-        self.b_zoom.setToolTip("Z")
+        self.b_zoom = icon_button("Vergleichen", "zoom", subtle=True)
+        self.b_zoom.setToolTip("Z oder Doppelklick – große Ansicht, mit ← → durch die Gruppe blättern")
         self.b_zoom.clicked.connect(lambda: self.tiles and self._open(self.tiles[self.tile]))
-        for b in (self.b_apply, self.b_skip, self.b_zoom):
+        for b in (self.b_apply, self.b_all, self.b_best, self.b_skip, self.b_zoom):
             cmd.addWidget(b)
         cmd.addStretch(1)
-        cmd.addWidget(label("← → Bild · Leertaste Haken · Enter übernehmen · ↑ ↓ Gruppe", "caption", secondary=True))
+        cmd.addWidget(label("Ähnlichkeit", "body", secondary=True))
+        self.level = QComboBox()
+        self.level.addItems([name for name, _ in SIMILAR_LEVELS])
+        self.level.setToolTip("„fast identisch“ findet nur nahezu gleiche Aufnahmen, „ähnlich“ fasst großzügiger "
+                              "zusammen. Ändern bildet die Gruppen neu.")
+        self.level.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.level.currentIndexChanged.connect(self._level_changed)
+        cmd.addWidget(self.level)
         self.body.addLayout(cmd)
 
         split = QHBoxLayout()
         split.setSpacing(12)
         self.list = QListWidget()
         self.list.setObjectName("GroupList")
-        self.list.setFixedWidth(230)
+        self.list.setFixedWidth(240)
         self.list.setIconSize(QSize(16, 16))
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.currentRowChanged.connect(self._group_selected)
         split.addWidget(self.list)
+        right = QVBoxLayout()
+        right.setSpacing(8)
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
         self.area.setFrameShape(QFrame.Shape.NoFrame)
         self.area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.area.viewport().installEventFilter(self)
         inner = QWidget()
         inner.setObjectName("ScrollBody")
-        self.tile_row = QHBoxLayout(inner)
+        self.tile_row = QGridLayout(inner)
         self.tile_row.setContentsMargins(0, 0, 0, 0)
         self.tile_row.setSpacing(12)
         self.tile_row.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.area.setWidget(inner)
-        split.addWidget(self.area, 1)
+        right.addWidget(self.area, 1)
+        self.selection = label("", "body_strong")
+        right.addWidget(self.selection)
+        right.addWidget(label("← → Bild · Leertaste oder 1–9 Haken · A alle · V Vorschlag · Enter übernehmen · "
+                              "S überspringen · Z vergleichen · ↑ ↓ Gruppe", "caption", tertiary=True, wrap=True))
+        split.addLayout(right, 1)
         self.body.addLayout(split, 1)
 
         self.status = label("", "caption", secondary=True)
@@ -719,18 +903,39 @@ class SimilarPage(Page):
         self.cur = 0
         self.tile = 0
 
-    def set_groups(self, groups: list[Group]):
+    # ------------------------------------------------------------------ Gruppen
+    def set_threshold(self, threshold: int):
+        self.level.blockSignals(True)
+        self.level.setCurrentIndex(similar_level_index(threshold))
+        self.level.blockSignals(False)
+
+    def _level_changed(self, idx: int):
+        self.threshold_changed.emit(SIMILAR_LEVELS[idx][1])
+
+    def set_groups(self, groups: list[Group], message: str = ""):
         self.groups = groups
         self.states = ["open"] * len(groups)
         self.list.clear()
+        _clear(self.tile_row)
+        self.tiles = []
         for g in groups:
             d = g.members[0].payload.date
-            it = QListWidgetItem(f"{d.strftime('%d.%m.%Y') if d else 'ohne Datum'}  ·  {len(g.members)} Bilder")
+            when = d.strftime("%d.%m.%Y  %H:%M") if d else "ohne Datum"
+            it = QListWidgetItem(f"{when}  ·  {len(g.members)} Bilder")
+            it.setToolTip(", ".join(c.payload.primary.name for c in g.members))
             self.list.addItem(it)
-        self.msg.hide()
+        if message:
+            self.msg.set("info", "", message)
+        else:
+            self.msg.hide()
         self._refresh_list()
         self.cur = -1
-        self.list.setCurrentRow(0)
+        if groups:
+            self.list.setCurrentRow(0)
+        else:
+            self._update_selection()
+            for b in (self.b_apply, self.b_all, self.b_best, self.b_skip, self.b_zoom):
+                b.setEnabled(False)
         self.setFocus()
 
     def _refresh_list(self):
@@ -745,7 +950,10 @@ class SimilarPage(Page):
         open_n = self.states.count("open")
         n = len(self.groups)
         self.status.setText(f"{n} {'Gruppe' if n == 1 else 'Gruppen'} · offen: {open_n}")
-        if self.groups and open_n == 0:
+        if not self.groups:
+            self.msg.set("info", "Keine ähnlichen Bilder gefunden.",
+                         "Mit einer großzügigeren Ähnlichkeit (oben rechts) werden mehr Gruppen gebildet.")
+        elif open_n == 0:
             self.msg.set("success", "Alle Gruppen entschieden.", "Mit „Fertig“ geht es zum Bericht.")
 
     def _group_selected(self, row: int):
@@ -755,17 +963,66 @@ class SimilarPage(Page):
         _clear(self.tile_row)
         g = self.groups[row]
         self.tiles = []
-        for c in g.members:
-            t = Tile(c, c.id == g.best, self.thumbs)
+        open_ = self.states[row] == "open"
+        for n, c in enumerate(g.members, 1):
+            t = Tile(c, c.id == g.best, n, self.thumbs)
             t.clicked.connect(self._click)
             t.open_requested.connect(self._open)
-            t.setEnabled(self.states[row] == "open")
-            self.tile_row.addWidget(t)
+            t.check.setEnabled(open_)
+            t.check.toggled.connect(lambda _on: self._update_selection())
             self.tiles.append(t)
+        self._layout_tiles()
         self._update_focus()
-        open_ = self.states[row] == "open"
-        self.b_apply.setEnabled(open_)
-        self.b_skip.setEnabled(open_)
+        self._update_selection()
+        for b in (self.b_apply, self.b_all, self.b_best, self.b_skip):
+            b.setEnabled(open_)
+        self.b_zoom.setEnabled(bool(self.tiles))
+
+    def _layout_tiles(self):
+        """Spaltenzahl und Kachelbreite so wählen, dass die Bilder einer Gruppe möglichst groß und ohne
+        Scrollen sichtbar sind; bei sehr großen Gruppen wird senkrecht gescrollt."""
+        if not self.tiles:
+            return
+        n = len(self.tiles)
+        sp = self.tile_row.spacing()
+        vw = self.area.viewport().width() - 2
+        vh = self.area.viewport().height() - 2
+        extra = max(t.height() - t.img.height() for t in self.tiles)   # Text unter dem Bild
+        best_cols, best_w = None, 0
+        for cols in range(1, n + 1):
+            rows = -(-n // cols)
+            w = min(TILE_MAX, (vw - sp * (cols - 1)) // cols)
+            if w < TILE_FIT_MIN:
+                break
+            h = rows * (int((w - 18) * 0.75) + extra) + sp * (rows - 1)
+            if h <= vh and w > best_w:
+                best_cols, best_w = cols, w
+        if best_cols is None:   # passt nicht ohne Scrollen: so breit wie möglich, senkrecht scrollen
+            best_cols = max(1, min(n, (vw + sp) // (TILE_MIN + sp)))
+            best_w = max(TILE_MIN, min(TILE_MAX, (vw - sp * (best_cols - 1)) // best_cols))
+        for t in self.tiles:
+            self.tile_row.removeWidget(t)
+        for i, t in enumerate(self.tiles):
+            t.set_width(best_w)
+            self.tile_row.addWidget(t, i // best_cols, i % best_cols, Qt.AlignmentFlag.AlignTop)
+
+    def eventFilter(self, obj, e):
+        if obj is self.area.viewport() and e.type() == QEvent.Type.Resize:
+            self._layout_tiles()
+        return super().eventFilter(obj, e)
+
+    def _update_selection(self):
+        if not self.tiles:
+            self.selection.setText("")
+            return
+        keep = sum(1 for t in self.tiles if t.check.isChecked())
+        out = len(self.tiles) - keep
+        if self.states[self.cur] == "applied":
+            self.selection.setText("Diese Gruppe ist bereits übernommen.")
+        elif self.states[self.cur] == "skipped":
+            self.selection.setText("Diese Gruppe wurde übersprungen.")
+        else:
+            self.selection.setText(f"Behalten: {keep}  ·  nach _Aussortiert: {out}")
 
     def _update_focus(self):
         for j, t in enumerate(self.tiles):
@@ -781,10 +1038,21 @@ class SimilarPage(Page):
         self._update_focus()
         self.setFocus()
 
+    def _set_all(self, on: bool):
+        if self.groups and self.states[self.cur] == "open":
+            for t in self.tiles:
+                t.check.setChecked(on)
+
+    def _only_best(self):
+        if self.groups and self.states[self.cur] == "open":
+            best = self.groups[self.cur].best
+            for t in self.tiles:
+                t.check.setChecked(t.cand.id == best)
+
     def _open(self, tile: Tile):
-        u = tile.cand.payload
-        ImageViewer(u.primary, f"Schärfe {tile.cand.sharp:.0f} · {u.meta.width}×{u.meta.height}",
-                    self.thumbs.exiftool, self).exec()
+        idx = self.tiles.index(tile) if tile in self.tiles else 0
+        CompareViewer(self.tiles, idx, self.thumbs.exiftool, self.states[self.cur] == "open", self).exec()
+        self.setFocus()
 
     def keep_ids(self) -> set[str]:
         return {t.cand.id for t in self.tiles if t.check.isChecked()}
@@ -794,7 +1062,8 @@ class SimilarPage(Page):
             return
         keep = self.keep_ids()
         if not keep:
-            self.msg.set("warning", "Mindestens ein Bild behalten.", "Sonst die Gruppe überspringen (S).")
+            self.msg.set("warning", "Mindestens ein Bild behalten.",
+                         "Sonst die Gruppe überspringen (S) – es wird nichts verschoben.")
             return
         self.msg.hide()
         self.apply_requested.emit(self.groups[self.cur], keep)
@@ -823,6 +1092,7 @@ class SimilarPage(Page):
         if not self.groups:
             return super().keyPressEvent(e)
         k = e.key()
+        open_ = self.states[self.cur] == "open"
         if k == Qt.Key.Key_Right and self.tiles:
             self.tile = min(self.tile + 1, len(self.tiles) - 1)
         elif k == Qt.Key.Key_Left and self.tiles:
@@ -834,8 +1104,19 @@ class SimilarPage(Page):
             self.list.setCurrentRow(max(self.cur - 1, 0))
             return
         elif k == Qt.Key.Key_Space:
-            if self.states[self.cur] == "open" and self.tiles:
+            if open_ and self.tiles:
                 self.tiles[self.tile].check.toggle()
+        elif Qt.Key.Key_1 <= k <= Qt.Key.Key_9:
+            j = k - Qt.Key.Key_1
+            if open_ and j < len(self.tiles):
+                self.tile = j
+                self.tiles[j].check.toggle()
+        elif k == Qt.Key.Key_A:
+            self._set_all(True)
+            return
+        elif k == Qt.Key.Key_V:
+            self._only_best()
+            return
         elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.apply_current()
             return
@@ -876,7 +1157,8 @@ class ReportPage(Page):
         b.clicked.connect(self.new_requested.emit)
 
     def show_report(self, rep: dict, root: Path):
-        self.header.set_subtitle(f"{root} · Lauf {rep['run_id']}")
+        self.header.set_subtitle(f"{root} · Lauf {rep['run_id']}" if rep["run_id"] is not None
+                                 else f"{root} · nichts verschoben")
         if rep["errors"]:
             self.msg.set("warning", "Mit Hinweisen abgeschlossen.",
                          f"{len(rep['errors'])} Einheiten konnten nicht verschoben werden – siehe unten.")

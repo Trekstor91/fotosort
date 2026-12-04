@@ -287,11 +287,22 @@ QToolTip {{ background: {t.window}; color: {t.text}; border: 1px solid {t.card_s
 
 # --------------------------------------------------------------------- Mica (Windows 11)
 
-def apply_window_backdrop(widget: QWidget, dark: bool) -> bool:
-    """Dunkle Titelleiste, runde Ecken und Mica-Hintergrund über die DWM-Schnittstelle.
+def mica_requested() -> bool:
+    """Mica im Inhaltsbereich nur auf ausdrücklichen Wunsch (FOTOSORTIERER_MICA=1).
 
-    Nur Windows 11 (Build ≥ 22621 für DWMWA_SYSTEMBACKDROP_TYPE). Auf diesem Linux-Build ungetestet.
-    Rückgabe: True, wenn Mica aktiv ist (dann müssen Fensterflächen durchsichtig bleiben).
+    Hintergrund: Für Mica muss das Qt-Fenster durchsichtig sein (WA_TranslucentBackground plus
+    DwmExtendFrameIntoClientArea). Unter Windows 11 löscht Qt dann beim Seitenwechsel und beim Scrollen
+    die alten Inhalte nicht zuverlässig – vorige Seiten scheinen durch und überlagern die neue Seite.
+    Deshalb bleibt das Fenster standardmäßig deckend (einfarbige Mica-Ersatzfarbe).
+    """
+    return os.environ.get("FOTOSORTIERER_MICA", "") == "1"
+
+
+def apply_window_backdrop(widget: QWidget, dark: bool) -> bool:
+    """Dunkle Titelleiste und runde Ecken über die DWM-Schnittstelle; Mica nur mit mica_requested().
+
+    Nur Windows 11 (Build ≥ 22621 für DWMWA_SYSTEMBACKDROP_TYPE).
+    Rückgabe: True, wenn Mica im Inhaltsbereich aktiv ist (dann müssen Fensterflächen durchsichtig bleiben).
     """
     build = windows_build()
     if build < 22000:
@@ -307,7 +318,7 @@ def apply_window_backdrop(widget: QWidget, dark: bool) -> bool:
 
         set_attr(20, 1 if dark else 0)        # DWMWA_USE_IMMERSIVE_DARK_MODE
         set_attr(33, 2)                       # DWMWA_WINDOW_CORNER_PREFERENCE = ROUND
-        if build < 22621:
+        if build < 22621 or not mica_requested():
             return False
         if set_attr(38, 2) != 0:              # DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW (Mica)
             return False

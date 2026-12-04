@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "FotoSortierer"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # Ordner im gewählten Wurzelordner (siehe Konzept „Ordnerstruktur nach dem Lauf“)
 DIR_PHOTOS = "Fotos"
@@ -43,6 +43,13 @@ SCREEN_RESOLUTIONS = {
 }
 
 SENSITIVITIES = ("streng", "normal", "locker")
+# Ähnliche Bilder: höchster erlaubter pHash-Abstand (von 64 Bit) je Stufe
+SIMILAR_LEVELS = (("fast identisch", 4), ("sehr ähnlich", 8), ("ähnlich", 12))
+
+
+def similar_level_index(threshold: int) -> int:
+    """Stufe, die dem gespeicherten Schwellwert am nächsten liegt."""
+    return min(range(len(SIMILAR_LEVELS)), key=lambda i: abs(SIMILAR_LEVELS[i][1] - threshold))
 
 
 @dataclass
