@@ -58,7 +58,8 @@ Codebasis behalten; Entscheidungen, Layout-Skizze und Zustände stehen in `docs/
 - Segoe UI Variable und Segoe Fluent Icons unter Windows; auf dem Mac Systemschrift und eigene Strichsymbole.
 - Hell/dunkel folgt dem System, Akzentfarbe vom System, im Windows-Kontrastmodus Systemfarben.
   Erzwingen zum Testen: Umgebungsvariable `FOTOSORTIERER_THEME=dark` bzw. `light`.
-- Mica-Hintergrund unter Windows 11 über die DWM-Schnittstelle (**ungetestet**, Rückfall auf einfarbige Fläche).
+- Einfarbiger, deckender Fensterhintergrund (Mica-Ersatzfarben). Echtes Mica unter Windows 11 nur experimentell mit
+  `FOTOSORTIERER_MICA=1` – das durchsichtige Fenster führte dazu, dass sich Seiten beim Wechseln überlagerten.
 
 ## Installer bauen
 

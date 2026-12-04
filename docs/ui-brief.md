@@ -7,8 +7,9 @@ Codebasis für den Windows-11-PC und das MacBook Air. WinUI 3 wäre nur für Win
 vollständigen Neubau der Oberfläche bedeutet.
 
 **Was dabei verloren geht (Skill, Schritt 9):** keine echten WinUI-Steuerelemente; NavigationView, InfoBar,
-SettingsCard, ToggleSwitch, SelectorBar und Expander werden in Qt nachgebaut. Mica nur unter Windows 11 über
-die DWM-Schnittstelle (ungetestet), sonst eine einfarbige Fläche mit den Mica-Ersatzfarben. Auf dem Mac sieht die
+SettingsCard, ToggleSwitch, SelectorBar und Expander werden in Qt nachgebaut. Standardmäßig eine deckende,
+einfarbige Fläche mit den Mica-Ersatzfarben; echtes Mica (DWM) nur experimentell mit `FOTOSORTIERER_MICA=1`, weil
+Qt im durchsichtigen Fenster alte Seiteninhalte nicht zuverlässig löscht. Auf dem Mac sieht die
 App Windows-artig aus, nutzt dort aber die Systemschrift statt Segoe UI Variable (die es auf macOS nicht gibt).
 
 ## App-Form und Komposition
