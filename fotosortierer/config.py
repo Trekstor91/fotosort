@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "FotoSortierer"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # Ordner im gewählten Wurzelordner (siehe Konzept „Ordnerstruktur nach dem Lauf“)
 DIR_PHOTOS = "Fotos"
